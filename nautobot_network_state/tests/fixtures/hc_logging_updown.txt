@@ -1,0 +1,10 @@
+001201: Dec 10 03:00:00.001: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/5, changed state to down
+001202: Dec 20 03:10:00.001: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/3, changed state to down
+001203: Dec 20 03:10:04.001: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/3, changed state to up
+001204: Dec 20 10:01:02.123: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/32, changed state to down
+001205: Dec 20 10:01:02.130: %LINEPROTO-5-UPDOWN: Line protocol on Interface GigabitEthernet1/0/32, changed state to down
+001206: Dec 20 10:01:05.456: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/32, changed state to up
+001207: Dec 20 11:15:42.010: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/32, changed state to down
+001208: Dec 20 11:15:44.010: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/32, changed state to up
+001209: Dec 20 13:59:01.777: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/32, changed state to down
+001210: Dec 20 13:59:03.010: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/32, changed state to up

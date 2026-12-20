@@ -2,19 +2,25 @@
 
 from collections import OrderedDict
 
+from django.contrib import messages
 from django.contrib.auth.mixins import PermissionRequiredMixin
 from django.core.paginator import Paginator
-from django.shortcuts import get_object_or_404, render
+from django.shortcuts import get_object_or_404, redirect, render
 from django.views.generic import View
 from nautobot.apps import ui
 from nautobot.apps.views import ObjectDetailViewMixin, ObjectListViewMixin
-from nautobot.dcim.models import Device
+from nautobot.dcim.models import Device, Location
 from nautobot.dcim.views import DeviceUIViewSet
+from nautobot.extras.models import Job as JobModel, JobResult
 
 from . import filters, models, tables
 from .api import serializers
 from .collector.indexer import golden_config_installed
 from .config_index import CATEGORY_LABELS
+from .forms import HealthCheckForm
+from .health.checks import CHECKS, STATUS_ORDER, checks_for
+from .health.intent import parse_request
+from .health.report import text_report
 from .lookup import config_ip_search, host_lookup
 
 
@@ -90,6 +96,15 @@ class DeviceNetworkStateTabView(PermissionRequiredMixin, View):
         return render(request, "nautobot_network_state/device_tab.html", context)
 
 
+CHECK_ORDER = {check.id: index for index, check in enumerate(CHECKS)}
+CHECK_ORDER.update({"reachability": -2, "platform": -1})
+
+
+def sort_findings_rows(rows):
+    return sorted(rows, key=lambda r: (STATUS_ORDER.get(r.status, 9), r.device_name, r.level,
+                                       CHECK_ORDER.get(r.check_id, 99)))
+
+
 def _detail(*extra_panels):
     return ui.ObjectDetailContent(
         panels=(ui.ObjectFieldsPanel(section=ui.SectionChoices.LEFT_HALF, weight=100, fields="__all__"),)
@@ -138,3 +153,116 @@ class DeviceCollectionStatusUIViewSet(_ReadOnlyViewSet):
     filterset_class = filters.DeviceCollectionStatusFilterSet
     table_class = tables.DeviceCollectionStatusTable
     serializer_class = serializers.DeviceCollectionStatusSerializer
+
+
+class HealthCheckView(PermissionRequiredMixin, View):
+    """Site Health Check: type a problem or pick a site and devices, then run the level 1 / level 2 checks."""
+
+    permission_required = ["nautobot_network_state.view_healthcheckrun"]
+    template_name = "nautobot_network_state/health_check.html"
+
+    def _context(self, request, form, **extra):
+        runs = models.HealthCheckRun.objects.select_related("location").order_by("-created")[:25]
+        return {"title": "Site Health Check", "form": form, "runs": runs, **extra}
+
+    def get(self, request):
+        initial = {"levels": ["1"], "escalate": True}
+        if request.GET.get("location"):
+            initial["location"] = request.GET["location"]
+        if request.GET.getlist("devices"):
+            initial["devices"] = request.GET.getlist("devices")
+        if request.GET.get("query"):
+            initial["query"] = request.GET["query"]
+        return render(request, self.template_name, self._context(request, HealthCheckForm(initial=initial)))
+
+    def post(self, request):  # pylint: disable=too-many-return-statements
+        if not request.user.has_perm("nautobot_network_state.add_healthcheckrun"):
+            messages.error(request, "You do not have permission to start a health check.")
+            return redirect("plugins:nautobot_network_state:health_check")
+        form = HealthCheckForm(request.POST)
+        if not form.is_valid():
+            return render(request, self.template_name, self._context(request, form))
+        data = form.cleaned_data
+        location, devices = data.get("location"), list(data.get("devices") or [])
+        levels = [int(v) for v in data.get("levels") or []]
+        check_ids, escalate, query = list(data.get("check_ids") or []), data.get("escalate", False), data["query"]
+        note = ""
+        if not location and not devices:
+            if not query:
+                form.add_error(None, "Type a problem description or pick a site.")
+                return render(request, self.template_name, self._context(request, form))
+            req = parse_request(
+                query,
+                list(Location.objects.restrict(request.user, "view").values_list("pk", "name")),
+                list(Device.objects.restrict(request.user, "view").values_list("pk", "name", "location_id")),
+            )
+            if not req.resolved or (req.candidates and not req.device_ids and len(req.candidates) > 1):
+                return render(request, self.template_name,
+                              self._context(request, form, intent_error=req.error or "More than one site matches.",
+                                            candidates=req.candidates))
+            location = Location.objects.filter(pk=req.location_id).first() if req.location_id else None
+            devices = list(Device.objects.filter(pk__in=req.device_ids))
+            if not location and devices:
+                location = devices[0].location
+            levels, check_ids, escalate = req.levels, req.check_ids, req.escalate
+            picked = [c.name for c in checks_for(levels, check_ids)]
+            note = (f"Understood: {'devices ' + ', '.join(req.device_names) if req.device_names else 'site ' + str(location)}"
+                    f", checks: {', '.join(picked)}{' (Level 2 follows if Level 1 alerts)' if escalate else ''}.")
+        if not levels and not check_ids:
+            levels = [1]
+
+        job_model = JobModel.objects.filter(module_name="nautobot_network_state.jobs",
+                                            job_class_name="SiteHealthCheck").first()
+        if job_model is None or not job_model.enabled:
+            messages.error(request, "The Site Health Check job is not enabled. An administrator can enable it under "
+                                    "Jobs > Jobs > Network State > Site Health Check.")
+            return redirect("plugins:nautobot_network_state:health_check")
+        run = models.HealthCheckRun.objects.create(
+            query=query or "", location=location, levels=levels, check_ids=check_ids, escalate=escalate,
+            requested_by=request.user.get_username(),
+        )
+        if devices:
+            run.devices.set(devices)
+        try:
+            job_class = job_model.job_class
+            job_result = JobResult.enqueue_job(
+                job_model, request.user,
+                job_kwargs=job_class.serialize_data({"run_id": str(run.pk), "escalate": escalate}),
+            )
+        except Exception as err:  # pylint: disable=broad-except
+            run.status, run.error = "failed", f"Could not start the job: {err}"
+            run.save()
+            messages.error(request, run.error)
+            return redirect(run.get_absolute_url())
+        run.job_result = job_result
+        run.save()
+        if note:
+            messages.info(request, note)
+        return redirect(run.get_absolute_url())
+
+
+class HealthCheckRunView(PermissionRequiredMixin, View):
+    """Results of one health check run: alerts and warnings first, then what passed."""
+
+    permission_required = ["nautobot_network_state.view_healthcheckrun"]
+
+    def get(self, request, pk):
+        run = get_object_or_404(models.HealthCheckRun.objects.select_related("location", "job_result"), pk=pk)
+        results = list(run.results.select_related("device").all())
+        problems = sort_findings_rows([r for r in results if r.status in ("alert", "warning")])
+        by_device = OrderedDict()
+        for row in sorted(results, key=lambda r: (r.device_name, r.level, CHECK_ORDER.get(r.check_id, 99))):
+            by_device.setdefault(row.device_name, {"device": row.device, "checks": OrderedDict()})
+            by_device[row.device_name]["checks"].setdefault((row.level, row.check_name), []).append(row)
+        context = {
+            "title": "Health Check Results",
+            "run": run,
+            "problems": problems,
+            "by_device": by_device,
+            "counts": {s: sum(1 for r in results if r.status == s) for s in ("alert", "warning", "ok", "info",
+                                                                             "skipped")},
+            "running": run.status in ("pending", "running"),
+            "report": text_report(run, results),
+            "devices": list(run.devices.all()),
+        }
+        return render(request, "nautobot_network_state/health_check_run.html", context)

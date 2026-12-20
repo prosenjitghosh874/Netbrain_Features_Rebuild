@@ -1,0 +1,164 @@
+"""Site Health Check job end to end (Nornir replaced by a fake connection) and its pages."""
+
+from types import SimpleNamespace
+from unittest import mock
+
+from django.test import override_settings
+from django.urls import reverse
+from nautobot.apps.testing import TestCase, TransactionTestCase, create_job_result_and_run_job
+from nautobot.dcim.models import Device
+
+from nautobot_network_state.health.runner import run_device_commands
+from nautobot_network_state.models import HealthCheckResult, HealthCheckRun
+
+from .helpers import FakeConnection, fixture, make_device
+
+SECOND = {"show interfaces": "hc_show_interfaces_2.txt",
+          "show platform hardware qfp active statistics drop": "hc_qfp_2.txt"}
+
+
+class SampledConnection(FakeConnection):
+    """Answers the second run of a counter command with the later capture."""
+
+    def send_command(self, command, **kwargs):
+        if command in SECOND and command in self.sent:
+            self.sent.append(command)
+            return fixture(SECOND[command])
+        return super().send_command(command, **kwargs)
+
+
+class _Multi(list):
+    def __init__(self, result, exception=None):
+        super().__init__([SimpleNamespace(result=result.result if result else "", exception=exception)])
+        self.failed = exception is not None
+
+
+def fake_batch(unreachable=()):
+    def _run(queryset, plans, sample_seconds, read_timeout):  # pylint: disable=unused-argument
+        results = {}
+        for device in queryset:
+            if device.name in unreachable:
+                results[device.name] = _Multi(None, TimeoutError("TCP connection to device failed."))
+                continue
+            host = SimpleNamespace(name=device.name, get_connection=lambda *a, **k: SampledConnection())
+            task = SimpleNamespace(host=host, nornir=SimpleNamespace(config=None))
+            results[device.name] = _Multi(run_device_commands(task, plans, sample_seconds=0.01))
+        return results
+    return _run
+
+
+class SiteHealthCheckJobTest(TransactionTestCase):
+    databases = ("default", "job_logs")
+
+    def setUp(self):
+        super().setUp()
+        self.edge = make_device("AZ93-CEDGE", driver="cisco_xe", with_interfaces=False)
+        self.switch = make_device("AZ93-ACCESS", driver="cisco_ios", with_interfaces=False)
+        self.firewall = make_device("AZ93-FW", driver="paloalto_panos", with_interfaces=False)
+        self.location = self.edge.location
+
+    def _run_job(self, unreachable=(), **kwargs):
+        with mock.patch("nautobot_network_state.jobs.device_scope") as scope, \
+                mock.patch("nautobot_network_state.health.runner.run_health_batch", side_effect=fake_batch(unreachable)):
+            scope.return_value = Device.objects.filter(pk__in=[self.edge.pk, self.switch.pk, self.firewall.pk]) \
+                .select_related("platform").order_by("name")
+            return create_job_result_and_run_job("nautobot_network_state.jobs", "SiteHealthCheck",
+                                                 location=self.location.pk, **kwargs)
+
+    def test_level1_escalates_to_level2(self):
+        job_result = self._run_job(levels=["1"], escalate=True)
+        self.assertEqual(job_result.status, "SUCCESS",
+                         [entry.message for entry in job_result.job_log_entries.all()] + [job_result.traceback])
+        run = HealthCheckRun.objects.get()
+        self.assertEqual(run.status, "completed")
+        self.assertTrue(run.escalated)
+        self.assertEqual(run.device_count, 3)
+        results = HealthCheckResult.objects.filter(run=run)
+        self.assertTrue(results.filter(device=self.edge, check_id="interface_errors", status="alert").exists())
+        self.assertTrue(results.filter(device=self.edge, check_id="bfd", status="alert").exists())
+        self.assertTrue(results.filter(device=self.switch, check_id="bfd", status="skipped").exists())
+        self.assertTrue(results.filter(device=self.firewall, check_id="platform", status="skipped").exists())
+        self.assertGreater(run.summary["alert"], 0)
+
+    def test_no_escalation_when_asked_not_to(self):
+        self._run_job(levels=["1"], escalate=False)
+        run = HealthCheckRun.objects.get()
+        self.assertFalse(run.escalated)
+        self.assertFalse(run.results.filter(level=2).exists())
+
+    def test_unreachable_device_is_an_alert_and_others_still_run(self):
+        job_result = self._run_job(unreachable=("AZ93-ACCESS",), checks=["reboot"], levels=[])
+        self.assertEqual(job_result.status, "SUCCESS",
+                         [entry.message for entry in job_result.job_log_entries.all()][-3:])
+        run = HealthCheckRun.objects.get()
+        row = run.results.get(device=self.switch)
+        self.assertEqual((row.check_id, row.status), ("reachability", "alert"))
+        self.assertIn("TCP connection to device failed.", row.details[0])
+        self.assertTrue(run.results.filter(device=self.edge, check_id="reboot", status="ok").exists())
+
+    def test_second_run_compares_with_first(self):
+        self._run_job(checks=["stp"], levels=[], escalate=False)
+        self._run_job(checks=["stp"], levels=[], escalate=False)
+        latest = HealthCheckRun.objects.order_by("-created").first()
+        self.assertTrue(latest.results.filter(device=self.edge, check_id="stp").exclude(metrics={}).exists())
+
+
+@override_settings(EXEMPT_VIEW_PERMISSIONS=["*"])
+class HealthCheckViewsTest(TestCase):
+    user_permissions = ["nautobot_network_state.view_healthcheckrun", "nautobot_network_state.add_healthcheckrun",
+                        "nautobot_network_state.view_hostlocation", "dcim.view_device", "dcim.view_location"]
+
+    def setUp(self):
+        super().setUp()
+        self.client.force_login(self.user)
+        self.device = make_device("AZ93-CORE")
+
+    def test_page_renders(self):
+        response = self.client.get(reverse("plugins:nautobot_network_state:health_check"))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Or pick a site and devices")
+
+    def test_text_request_starts_a_run(self):
+        from nautobot.extras.models import Job as JobModel  # pylint: disable=import-outside-toplevel
+
+        JobModel.objects.filter(job_class_name="SiteHealthCheck").update(enabled=True)
+        with mock.patch("nautobot_network_state.views.JobResult.enqueue_job") as enqueue:
+            enqueue.return_value = None
+            response = self.client.post(reverse("plugins:nautobot_network_state:health_check"),
+                                        {"query": "network issue at HQ"})
+        run = HealthCheckRun.objects.get()
+        self.assertRedirects(response, run.get_absolute_url(), fetch_redirect_response=False)
+        self.assertEqual(run.location, self.device.location)
+        self.assertEqual(run.levels, [1])
+        self.assertTrue(run.escalate)
+        kwargs = enqueue.call_args.kwargs["job_kwargs"]
+        self.assertEqual(kwargs["run_id"], str(run.pk))
+
+    def test_unknown_site_shows_message(self):
+        response = self.client.post(reverse("plugins:nautobot_network_state:health_check"),
+                                    {"query": "everything is broken"})
+        self.assertContains(response, "could not find a site")
+        self.assertFalse(HealthCheckRun.objects.exists())
+
+    def test_disabled_job_is_explained(self):
+        from nautobot.extras.models import Job as JobModel  # pylint: disable=import-outside-toplevel
+
+        JobModel.objects.filter(job_class_name="SiteHealthCheck").update(enabled=False)
+        response = self.client.post(reverse("plugins:nautobot_network_state:health_check"),
+                                    {"location": self.device.location.pk}, follow=True)
+        self.assertContains(response, "not enabled")
+
+    def test_results_page_and_text_report(self):
+        run = HealthCheckRun.objects.create(location=self.device.location, levels=[1], status="completed")
+        HealthCheckResult.objects.create(run=run, device=self.device, device_name="AZ93-CORE", check_id="stp",
+                                         check_name="Spanning tree topology changes", level=2, status="alert",
+                                         message="VLAN0020: topology change 00:12:33 ago from Gi1/0/32 (45 total).")
+        HealthCheckResult.objects.create(run=run, device=self.device, device_name="AZ93-CORE", check_id="reboot",
+                                         check_name="Power cycle check", level=1, status="ok",
+                                         message="Not rebooted in the last 24 hours.")
+        response = self.client.get(run.get_absolute_url())
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Needs attention")
+        self.assertContains(response, "[ALERT] AZ93-CORE - VLAN0020")
+        self.assertContains(response, "[OK] AZ93-CORE - Not rebooted")
+        self.assertContains(response, "Copy for Google Chat")

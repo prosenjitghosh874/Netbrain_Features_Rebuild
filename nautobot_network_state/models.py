@@ -163,3 +163,64 @@ class DeviceCollectionStatus(BaseModel):
                 "plugins-api:nautobot_network_state-api:devicecollectionstatus-detail", kwargs={"pk": self.pk}
             )
         return reverse("plugins:nautobot_network_state:devicecollectionstatus", kwargs={"pk": self.pk})
+
+
+class HealthCheckRun(BaseModel):
+    """One Site Health Check request: the site or devices, the checks asked for, and its progress."""
+
+    STATUS_CHOICES = (("pending", "Pending"), ("running", "Running"), ("completed", "Completed"),
+                      ("failed", "Failed"))
+
+    created = models.DateTimeField(auto_now_add=True, db_index=True)
+    query = models.CharField(max_length=500, blank=True, help_text="Plain-text request, if one was typed.")
+    location = models.ForeignKey("dcim.Location", on_delete=models.SET_NULL, null=True, blank=True,
+                                 related_name="+")
+    devices = models.ManyToManyField("dcim.Device", related_name="+", blank=True,
+                                     help_text="Devices asked for. Empty means every device at the site.")
+    levels = models.JSONField(default=list, blank=True)
+    check_ids = models.JSONField(default=list, blank=True)
+    escalate = models.BooleanField(default=True, help_text="Run Level 2 when Level 1 finds an alert.")
+    escalated = models.BooleanField(default=False)
+    requested_by = models.CharField(max_length=150, blank=True)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default="pending")
+    started = models.DateTimeField(null=True, blank=True)
+    finished = models.DateTimeField(null=True, blank=True)
+    device_count = models.PositiveIntegerField(default=0)
+    summary = models.JSONField(default=dict, blank=True, help_text="Count of findings per status.")
+    error = models.TextField(blank=True)
+    job_result = models.ForeignKey("extras.JobResult", on_delete=models.SET_NULL, null=True, blank=True,
+                                   related_name="+")
+
+    class Meta:
+        ordering = ["-created"]
+        verbose_name = "health check run"
+
+    def __str__(self):
+        target = self.location or ", ".join(d.name for d in self.devices.all()[:3]) or "devices"
+        return f"Health check of {target} at {self.created:%Y-%m-%d %H:%M}"
+
+    def get_absolute_url(self, api=False):
+        return reverse("plugins:nautobot_network_state:health_check_run", kwargs={"pk": self.pk})
+
+
+class HealthCheckResult(BaseModel):
+    """One finding of one check on one device."""
+
+    run = models.ForeignKey(HealthCheckRun, on_delete=models.CASCADE, related_name="results")
+    device = models.ForeignKey("dcim.Device", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    device_name = models.CharField(max_length=255)
+    check_id = models.CharField(max_length=50, db_index=True)
+    check_name = models.CharField(max_length=100)
+    level = models.PositiveSmallIntegerField()
+    status = models.CharField(max_length=20)
+    message = models.TextField()
+    details = models.JSONField(default=list, blank=True)
+    metrics = models.JSONField(default=dict, blank=True, help_text="Values the next run compares against.")
+
+    class Meta:
+        ordering = ["run", "device_name", "level"]
+        indexes = [models.Index(fields=["device", "check_id"])]
+        verbose_name = "health check result"
+
+    def __str__(self):
+        return f"{self.device_name} {self.check_name}: {self.status}"

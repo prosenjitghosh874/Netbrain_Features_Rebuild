@@ -10,6 +10,8 @@ menu_items = (
                 name="Network State",
                 weight=200,
                 items=(
+                    NavMenuItem(link="plugins:nautobot_network_state:health_check", name="Site Health Check",
+                                permissions=["nautobot_network_state.view_healthcheckrun"], weight=50),
                     NavMenuItem(link="plugins:nautobot_network_state:host_lookup", name="Host Lookup (One IP Table)",
                                 permissions=["nautobot_network_state.view_hostlocation"], weight=100),
                     NavMenuItem(link="plugins:nautobot_network_state:config_ip_search", name="Config IP Search",

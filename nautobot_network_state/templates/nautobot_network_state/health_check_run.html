@@ -1,0 +1,114 @@
+{% extends "base.html" %}
+{% load helpers %}
+
+{% block title %}Health check: {% if run.location %}{{ run.location }}{% else %}selected devices{% endif %}{% endblock title %}
+
+{% block extra_styles %}
+{% if running %}<meta http-equiv="refresh" content="5">{% endif %}
+{% endblock extra_styles %}
+
+{% block content %}
+<div class="card mb-3">
+    <div class="card-body">
+        <div class="d-flex flex-wrap gap-3 align-items-center">
+            <div>
+                <strong>{% if run.location %}<a href="{{ run.location.get_absolute_url }}">{{ run.location }}</a>{% else %}Selected devices{% endif %}</strong>
+                {% if devices %}<span class="text-muted">({{ devices|join:", " }})</span>{% endif %}
+                {% if run.query %}<div class="text-muted small">"{{ run.query }}"</div>{% endif %}
+            </div>
+            <div>
+                {% if running %}<span class="badge bg-info">{{ run.get_status_display }}…</span>
+                {% elif run.status == "failed" %}<span class="badge bg-danger">Failed</span>
+                {% else %}<span class="badge bg-success">Completed</span>{% endif %}
+            </div>
+            <div>
+                <span class="badge bg-danger">{{ counts.alert }} alerts</span>
+                <span class="badge bg-warning text-dark">{{ counts.warning }} warnings</span>
+                <span class="badge bg-success">{{ counts.ok }} OK</span>
+            </div>
+            <div class="text-muted small">
+                {{ run.device_count }} devices · Level{{ run.levels|length|pluralize }} {{ run.levels|join:", "|default:"-" }}
+                {% if run.escalated %}· Level 2 ran because Level 1 found alerts{% endif %}
+                · started by {{ run.requested_by|default:"-" }} {{ run.created|date:"Y-m-d H:i" }}
+                {% if run.job_result %}· <a href="{{ run.job_result.get_absolute_url }}">job log</a>{% endif %}
+            </div>
+            <div class="ms-auto">
+                <a class="btn btn-sm btn-outline-primary" href="{% url 'plugins:nautobot_network_state:health_check' %}?{% if run.location %}location={{ run.location.pk }}{% endif %}{% for d in devices %}&devices={{ d.pk }}{% endfor %}">Run again</a>
+            </div>
+        </div>
+        {% if run.error %}<div class="alert alert-danger mt-3 mb-0">{{ run.error }}</div>{% endif %}
+        {% if running %}<div class="text-muted small mt-2">Checks are running. This page refreshes every 5 seconds; counter checks take two samples about 30 seconds apart.</div>{% endif %}
+    </div>
+</div>
+
+<div class="card mb-3 {% if problems %}border-danger{% else %}border-success{% endif %}">
+    <div class="card-header"><strong>Needs attention</strong> <span class="badge bg-secondary">{{ problems|length }}</span></div>
+    <div class="card-body p-0">
+        <table class="table table-sm mb-0">
+            <thead><tr><th style="width:90px">Status</th><th>Device</th><th>Check</th><th>Finding</th></tr></thead>
+            <tbody>
+            {% for row in problems %}
+                <tr>
+                    <td>{% if row.status == "alert" %}<span class="badge bg-danger">Alert</span>{% else %}<span class="badge bg-warning text-dark">Warning</span>{% endif %}</td>
+                    <td class="text-nowrap">{% if row.device %}<a href="{% url 'plugins:nautobot_network_state:device_tab' pk=row.device.pk %}">{{ row.device_name }}</a>{% else %}{{ row.device_name }}{% endif %}</td>
+                    <td>L{{ row.level }} {{ row.check_name }}</td>
+                    <td>{{ row.message }}{% for line in row.details %}<div class="text-muted small">{{ line }}</div>{% endfor %}</td>
+                </tr>
+            {% empty %}
+                <tr><td colspan="4" class="text-muted">{% if running %}Nothing yet.{% else %}No alerts or warnings.{% endif %}</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+
+{% for name, entry in by_device.items %}
+<div class="card mb-2">
+    <details>
+        <summary class="card-header"><strong>{{ name }}</strong>
+            {% if entry.device %}<a class="small ms-2" href="{{ entry.device.get_absolute_url }}">device</a>{% endif %}</summary>
+        <div class="card-body p-0">
+            <table class="table table-sm mb-0">
+                {% for key, rows in entry.checks.items %}
+                    {% for row in rows %}
+                    <tr>
+                        <td style="width:260px">{% if forloop.first %}L{{ row.level }} {{ row.check_name }}{% endif %}</td>
+                        <td style="width:110px">
+                            {% if row.status == "alert" %}<span class="badge bg-danger">Alert</span>
+                            {% elif row.status == "warning" %}<span class="badge bg-warning text-dark">Warning</span>
+                            {% elif row.status == "ok" %}<span class="badge bg-success">OK</span>
+                            {% elif row.status == "info" %}<span class="badge bg-info">Info</span>
+                            {% else %}<span class="badge bg-secondary">N/A</span>{% endif %}
+                        </td>
+                        <td>{{ row.message }}{% for line in row.details %}<div class="text-muted small">{{ line }}</div>{% endfor %}</td>
+                    </tr>
+                    {% endfor %}
+                {% endfor %}
+            </table>
+        </div>
+    </details>
+</div>
+{% endfor %}
+
+{% if not running %}
+<div class="card mb-3">
+    <div class="card-header d-flex align-items-center"><strong>Text report</strong>
+        <button type="button" class="btn btn-sm btn-outline-secondary ms-auto" id="copy-report">Copy for Google Chat</button></div>
+    <div class="card-body"><textarea id="report-text" class="form-control font-monospace" rows="14" readonly>{{ report }}</textarea></div>
+</div>
+{% endif %}
+{% endblock content %}
+
+{% block javascript %}
+{{ block.super }}
+<script>
+document.addEventListener("DOMContentLoaded", function () {
+    var button = document.getElementById("copy-report");
+    if (!button) { return; }
+    button.addEventListener("click", function () {
+        var text = document.getElementById("report-text");
+        navigator.clipboard.writeText(text.value).then(function () { button.textContent = "Copied"; });
+    });
+});
+</script>
+{% endblock javascript %}

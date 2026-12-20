@@ -1,0 +1,6 @@
+                                      SOURCE TLOC      REMOTE TLOC                                       DST PUBLIC       DST PUBLIC         DETECT      TX                              
+SYSTEM IP        SITE ID  STATE       COLOR            COLOR            SOURCE IP                        IP               PORT        ENCAP  MULTIPLIER  INTERVAL(msec) UPTIME          TRANSITIONS   
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+10.255.0.1       100      up          biz-internet     biz-internet     203.0.113.10                     198.51.100.1     12406       ipsec  7           1000           6:20:40:11      2             
+10.255.0.2       100      up          mpls             mpls             10.200.0.2                       10.200.1.1       12346       ipsec  7           1000           0:00:12:45      5             
+10.255.0.3       200      down        biz-internet     biz-internet     203.0.113.10                     198.51.100.9     12406       ipsec  7           1000           NA              9             

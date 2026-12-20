@@ -1,0 +1,9 @@
+ VLAN0001 is executing the rstp compatible Spanning Tree protocol
+  Number of topology changes 12 last change occurred 7w2d ago
+          from GigabitEthernet1/0/48
+ VLAN0020 is executing the rstp compatible Spanning Tree protocol
+  Number of topology changes 45 last change occurred 00:12:33 ago
+          from GigabitEthernet1/0/32
+ VLAN0900 is executing the rstp compatible Spanning Tree protocol
+  Number of topology changes 3 last change occurred 7w2d ago
+          from TenGigabitEthernet1/1/1

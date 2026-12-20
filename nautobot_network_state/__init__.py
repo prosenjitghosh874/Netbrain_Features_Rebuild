@@ -19,7 +19,7 @@ class NetworkStateConfig(NautobotAppConfig):
     author = "Network Engineering"
     description = (
         "Collects ARP, MAC, interface, CDP and routing state from devices, keeps 90 days of changes, "
-        "and adds the One IP Table (IP/MAC host lookup) and IP search across running configs."
+        "adds the One IP Table (IP/MAC host lookup), IP search across running configs, and the Site Health Check."
     )
     base_url = "network-state"
     required_settings = []
@@ -39,6 +39,9 @@ class NetworkStateConfig(NautobotAppConfig):
         # If a port has more MACs than this it is treated as an uplink even without a CDP neighbor
         # (catches unmanaged switches and hubs). 0 disables the check.
         "max_macs_per_access_port": 50,
+        # Site Health Check thresholds. Any key of health/checks.py DEFAULT_THRESHOLDS can be set here, for
+        # example {"cpu_alert_pct": 85, "ping_target": "1.1.1.1", "counter_sample_seconds": 30}.
+        "health_check": {},
     }
 
 

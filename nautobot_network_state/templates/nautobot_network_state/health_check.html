@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% load helpers %}
+{% load form_helpers %}
+
+{% block title %}Site Health Check{% endblock title %}
+
+{% block content %}
+<form method="post">
+{% csrf_token %}
+<div class="card mb-3">
+    <div class="card-header"><strong>What is going on?</strong></div>
+    <div class="card-body">
+        {% if form.non_field_errors %}<div class="alert alert-danger">{{ form.non_field_errors|join:" " }}</div>{% endif %}
+        {% if intent_error %}
+            <div class="alert alert-warning mb-3">{{ intent_error }}
+            {% if candidates %}
+                <div class="mt-2">{% for pk, name in candidates %}
+                    <a class="btn btn-sm btn-outline-primary me-1 mb-1" href="?location={{ pk }}&query={{ form.query.value|urlencode }}">{{ name }}</a>
+                {% endfor %}</div>
+            {% endif %}
+            </div>
+        {% endif %}
+        <div class="row g-2 align-items-center">
+            <div class="col-md-9">{{ form.query }}</div>
+            <div class="col-auto"><button type="submit" class="btn btn-primary">Run checks</button></div>
+        </div>
+        <p class="text-muted small mt-2 mb-0">
+            Name a site or a device. Add words like <em>level 2</em>, <em>wan</em>, <em>stp</em>, <em>flaps</em>,
+            <em>bfd</em>, <em>crc</em> or <em>cpu</em> to run just those checks. Without them, Level 1 runs and
+            Level 2 follows automatically if Level 1 finds an alert.
+        </p>
+    </div>
+</div>
+
+<div class="card mb-3">
+    <div class="card-header"><strong>Or pick a site and devices</strong></div>
+    <div class="card-body">
+        {% render_field form.location %}
+        {% render_field form.devices %}
+        <div class="row mb-3">
+            <div class="col-md-3 text-md-end fw-semibold">Levels</div>
+            <div class="col-md-9">
+                {% for box in form.levels %}<div class="form-check form-check-inline">{{ box.tag }} <label class="form-check-label" for="{{ box.id_for_label }}">{{ box.choice_label }}</label></div>{% endfor %}
+                <div class="form-check">{{ form.escalate }} <label class="form-check-label" for="{{ form.escalate.id_for_label }}">{{ form.escalate.label }}</label></div>
+                <details class="mt-2"><summary>Choose individual checks</summary>
+                    {% for box in form.check_ids %}<div class="form-check">{{ box.tag }} <label class="form-check-label" for="{{ box.id_for_label }}">{{ box.choice_label }}</label></div>{% endfor %}
+                </details>
+            </div>
+        </div>
+        <button type="submit" class="btn btn-primary">Run checks</button>
+    </div>
+</div>
+</form>
+
+<div class="card mb-3">
+    <div class="card-header"><strong>Recent runs</strong></div>
+    <div class="card-body p-0">
+        <table class="table table-sm table-hover mb-0">
+            <thead><tr><th>When</th><th>Site</th><th>Request</th><th>By</th><th>Status</th><th>Alerts</th><th>Warnings</th></tr></thead>
+            <tbody>
+            {% for run in runs %}
+                <tr>
+                    <td><a href="{{ run.get_absolute_url }}">{{ run.created|date:"Y-m-d H:i" }}</a></td>
+                    <td>{{ run.location|placeholder }}</td>
+                    <td>{{ run.query|placeholder }}</td>
+                    <td>{{ run.requested_by|placeholder }}</td>
+                    <td>{{ run.get_status_display }}</td>
+                    <td>{% if run.summary.alert %}<span class="badge bg-danger">{{ run.summary.alert }}</span>{% else %}0{% endif %}</td>
+                    <td>{% if run.summary.warning %}<span class="badge bg-warning text-dark">{{ run.summary.warning }}</span>{% else %}0{% endif %}</td>
+                </tr>
+            {% empty %}
+                <tr><td colspan="7" class="text-muted">No runs yet.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endblock content %}

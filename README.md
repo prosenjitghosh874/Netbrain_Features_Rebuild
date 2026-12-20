@@ -1,15 +1,17 @@
-# Network State for Nautobot (NetBrain replacement, Release 1)
+# Network State for Nautobot (NetBrain replacement)
 
 One private Nautobot app, `nautobot_network_state`, that rebuilds the NetBrain troubleshooting features the team
 loses. The design is in the project doc "NetBrain replacement app for Nautobot: design".
 
-Release 1 ships three things, all **read-only** on devices:
+The app ships these features, all **read-only** on devices:
 
 | Feature | Where in Nautobot | What it does |
 |---|---|---|
 | Collector (feeds F1 later) | Jobs > Network State > **Collect Network State** | Cisco switches and routers: SSH to devices with the same Nornir credentials Golden Config uses, runs `show ip arp` (and per VRF), `show mac address-table`, `show interfaces status`, `show cdp neighbors detail`, `show ip route`, optionally `show running-config` / `show startup-config`. Stores a new snapshot only when a table changes, so 90 days stays small. |
 | One IP Table / MAC tracking (F3) | Apps > Network State > **Host Lookup (One IP Table)** | Search an IP or a MAC in any format (or 4+ hex digits) and get the last switch, port, VLAN and port description it was seen on, then its history. |
 | IP search across configs (F4) | Apps > Network State > **Config IP Search** | Search an IP or prefix and get every device whose running config mentions it, with the line and its block (for example `interface Vlan20: ip address 10.1.20.1 255.255.255.0`), grouped as Interface, ACL, Static route, NAT, SNMP, AAA, Routing protocol, Services, Other. |
+
+| Site Health Check (NetBrain chatbot replacement) | Apps > Network State > **Site Health Check** | Type "network issue at AZ93" (or a device name, or "check STP on AZ93-CORE"), or pick a site and devices from the lists. Runs the Level 1 and Level 2 checks on every device at the site in parallel, shows alerts first, and gives a text report to paste into Google Chat. |
 
 Also included: a **Network State** tab on each Device page (collection status, latest tables, hosts on its access
 ports), list views with CSV export, a read-only REST API, and a **Purge Old State** job for the 90-day window.
@@ -20,8 +22,48 @@ firewall and interface that saw them. Firewall MAC tables are not used for host 
 Firewalls on the Advanced Routing Engine answer `show routing route` with an error, so only their ARP is stored.
 Prisma Access (cloud) has no SSH or ARP API and is not collected.
 
-Not in Release 1: State Diff pages (Release 2), port bounce and SNMP write (deferred). Config diffing and the
-level 1 / level 2 health checks are covered by Rasul's custom jobs and are not part of this app.
+Not in Release 1: State Diff pages (Release 2), port bounce and SNMP write (deferred). Config diffing is covered
+by Rasul's custom jobs and is not part of this app.
+
+## Site Health Check
+
+Replaces the NetBrain troubleshooting chatbot. Everything it runs on devices is a read-only show command or a
+ping. It logs in with the same Nornir credentials as the collector and Golden Config.
+
+**Starting a check.** Type what is going on, for example *network issue at AZ93*, *level 2 at AZ93*, *check STP on
+AZ93-CORE* or *CRC errors at AZ93*. It finds the site (or device) by name. Words such as *wan*, *stp*, *flaps*,
+*bfd*, *qfp*, *crc*, *cpu*, *reboot*, *config*, *ping* run just those checks. Without them, Level 1 runs and Level 2
+follows automatically when Level 1 finds an alert. Or pick a site, optionally devices, and the levels from the lists.
+A device's Network State tab has a *Run health check* button. Nothing is sent to an outside service.
+
+| Level | Check | How | Alert when |
+|---|---|---|---|
+| 1 | Power cycle | `show version` | Uptime under 24 h. Shows serials (all stack members) and the last reload reason. |
+| 1 | CPU and memory | `show processes cpu sorted`, `show processes memory sorted` (NX-OS `show system resources`) | CPU 70 % warning, 90 % alert; memory 80 / 90 %. Lists the top processes when high. |
+| 1 | WAN bandwidth | `show interfaces` | Interfaces cabled to a circuit in Nautobot (uses the circuit's commit rate) or whose description matches `WAN, MPLS, DIA, INTERNET, ISP, BROADBAND, LTE`. 70 / 90 % of commit rate or BW; a WAN link that is down is an alert. |
+| 1 | Config change | `show running-config \| include Last configuration change...` | Changed in the last 24 h (with who changed it), and running config not saved. |
+| 1 | Interface errors and drops | `show interfaces`, twice, 30 s apart | CRC, input or output errors going up is an alert, drops going up a warning. Also compares with the previous run, like NetBrain did. |
+| 1 | What changed since yesterday | `show interfaces status`, `show cdp neighbors detail` | CDP neighbours lost and ports that were connected 24 h ago and are not now, compared with the collector's history. Needs *Collect Network State* scheduled. |
+| 2 | SD-WAN QFP drops | `show platform hardware qfp active statistics drop`, twice | Drop counters going up (100 packets in the sample is an alert). IOS-XE only. |
+| 2 | SD-WAN BFD | `show sdwan bfd sessions` | A session down, reset in the last hour, or more transitions than the last run. |
+| 2 | Spanning tree | `show spanning-tree detail \| include ...` | A topology change in the last 24 h, with the port it came from. (NetBrain alerted on changes from weeks ago.) |
+| 2 | Interface flaps | `show logging \| include UPDOWN` | An interface went down 3 or more times in 12 h (1 or 2 is a warning). |
+| 2 | Internet ping | `ping 8.8.8.8 repeat 5` | No replies is an alert; loss or RTT over 150 ms a warning. |
+
+Devices that cannot be reached over SSH show as an alert with the error and the last successful collection.
+Palo Alto firewalls are listed as "not built yet" for now.
+
+Every threshold can be changed in the app config, for example:
+```json
+{"health_check": {"cpu_alert_pct": 85, "ping_target": "1.1.1.1", "ping_vrf": "INET",
+                  "counter_sample_seconds": 30, "qfp_ignore_causes": ["SdwanImplicitAclDrop"]}}
+```
+The full list of keys is `DEFAULT_THRESHOLDS` in `nautobot_network_state/health/checks.py`. To add a check, add a
+`Check` to `CHECKS` in that file.
+
+Permissions: `view_healthcheckrun` to see the page and results, `add_healthcheckrun` to start a check. The *Site Health
+Check* job must be enabled once under Jobs (like the other jobs). Results are kept for the retention window and
+removed by *Purge Old State*.
 
 ## How it decides where a host is
 
@@ -42,7 +84,7 @@ The page shows the config date on every hit.
 ## Install on Nautobot Cloud
 
 1. Build the package (or download it from the pull request / release): `python -m build --sdist` gives
-   `dist/nautobot_network_state-0.1.1.tar.gz`.
+   `dist/nautobot_network_state-0.2.0.tar.gz`.
 2. In the Nautobot Cloud console open the instance, **Apps > Install Apps > Custom > Uploaded Package**, and drop in
    the `.tar.gz`. Module name: `nautobot_network_state`.
 3. In **Configure App** you can leave everything empty to use the defaults, or paste for example:
@@ -56,7 +98,7 @@ The page shows the config date on every hit.
 
 ## First run (pilot)
 
-1. **Jobs > Jobs**: enable *Collect Network State*, *Index Config IPs* and *Purge Old State* (Nautobot installs jobs
+1. **Jobs > Jobs**: enable *Collect Network State*, *Index Config IPs*, *Purge Old State* and *Site Health Check* (Nautobot installs jobs
    disabled).
 2. Run *Collect Network State* on one pilot location. Devices are picked when they have a platform with network
    driver `cisco_ios`, `cisco_xe`, `cisco_nxos` or `paloalto_panos`, a primary IP, and status Active (tick *Include inactive* to widen).

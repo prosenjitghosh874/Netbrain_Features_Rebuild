@@ -1,0 +1,8 @@
+Last clearing of QFP drops statistics : never
+
+-------------------------------------------------------------------------
+Global Drop Stats                         Packets                  Octets  
+-------------------------------------------------------------------------
+Ipv4NoAdj                                       5                     370  
+SdwanImplicitAclDrop                         1240                  457500  
+TailDrop                                      350                  525000  

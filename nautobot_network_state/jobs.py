@@ -4,13 +4,16 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.utils import timezone
-from nautobot.apps.jobs import BooleanVar, IntegerVar, Job, MultiChoiceVar, MultiObjectVar, register_jobs
+from nautobot.apps.jobs import (
+    BooleanVar, IntegerVar, Job, MultiChoiceVar, MultiObjectVar, ObjectVar, StringVar, register_jobs,
+)
 from nautobot.dcim.models import Device, Location
 from nautobot.extras.models import Role
 
 from .collector.indexer import reindex
 from .collector.profiles import DATA_TYPES, DEFAULT_DATA_TYPES, PROFILES, access_port_filter, get_profile
-from .models import ArpEntry, DeviceCollectionStatus, HostLocation, StateSnapshot
+from .health.checks import ALERT, CHECKS, LEVEL_CHOICES, checks_for
+from .models import ArpEntry, DeviceCollectionStatus, HealthCheckRun, HostLocation, StateSnapshot
 
 name = "Network State"  # pylint: disable=invalid-name
 
@@ -207,11 +210,88 @@ class PurgeOldState(Job):
         deleted_snapshots = old.exclude(pk__in=newest_ids).delete()[0]
         deleted_hosts = HostLocation.objects.filter(last_seen__lt=cutoff).delete()[0]
         deleted_arp = ArpEntry.objects.filter(last_seen__lt=cutoff).delete()[0]
+        deleted_runs = HealthCheckRun.objects.filter(created__lt=cutoff).delete()[0]
         summary = (f"Retention {days} days: deleted {deleted_snapshots} snapshots, {deleted_hosts} host locations, "
-                   f"{deleted_arp} ARP entries.")
+                   f"{deleted_arp} ARP entries, {deleted_runs} health check records.")
         self.logger.info(summary)
         return summary
 
 
-jobs = [CollectNetworkState, IndexConfigIPs, PurgeOldState]
+class SiteHealthCheck(Job):
+    """Run the level 1 / level 2 troubleshooting checks on every device at a site (or on chosen devices).
+
+    Read-only show commands and a ping. Started from Apps > Network State > Site Health Check, or here."""
+
+    location = ObjectVar(model=Location, required=False, description="Site to check. Includes child locations.")
+    devices = MultiObjectVar(model=Device, required=False, query_params={"location": "$location"},
+                             description="Leave empty for every device at the site.")
+    levels = MultiChoiceVar(choices=LEVEL_CHOICES, default=["1"], required=False)
+    checks = MultiChoiceVar(choices=tuple((c.id, f"L{c.level}: {c.name}") for c in CHECKS), required=False,
+                            description="Run only these checks (in addition to any levels chosen).")
+    escalate = BooleanVar(default=True, description="Run Level 2 automatically when Level 1 finds an alert.")
+    run_id = StringVar(required=False, description="Filled in by the Site Health Check page. Leave empty.")
+
+    class Meta:
+        name = "Site Health Check"
+        description = "Level 1 and Level 2 troubleshooting checks for a site or devices (read-only)."
+        has_sensitive_variables = False
+        soft_time_limit = 30 * 60
+        time_limit = 40 * 60
+
+    def run(  # pylint: disable=arguments-differ,too-many-arguments
+        self, *, location=None, devices=None, levels=None, checks=None, escalate=True, run_id="",
+    ):
+        from .health.engine import execute, summarize  # pylint: disable=import-outside-toplevel
+
+        run = HealthCheckRun.objects.filter(pk=run_id).first() if run_id else None
+        if run is None:
+            run = HealthCheckRun.objects.create(
+                location=location, levels=[int(v) for v in (levels or [])], check_ids=list(checks or []),
+                escalate=escalate, requested_by=getattr(self.user, "username", "") or "",
+            )
+            if devices:
+                run.devices.set(devices)
+        run.job_result = self.job_result
+        run.status, run.started = "running", timezone.now()
+        run.save()
+        try:
+            chosen = list(run.devices.select_related("platform", "location"))
+            if chosen:
+                scope = chosen
+            elif run.location:
+                scope = list(device_scope(locations=[run.location]))
+            else:
+                raise ValueError("Choose a site or at least one device.")
+            if not scope:
+                raise ValueError(f"No devices to check at {run.location}. Devices need a supported platform, a "
+                                 "primary IP and Active status.")
+            run.device_count = len(scope)
+            run.save()
+            selected = checks_for(run.levels or ([] if run.check_ids else [1]), run.check_ids)
+            self.logger.info("Running %d checks on %d devices.", len(selected), len(scope))
+            cfg = app_settings()
+            findings = execute(run, scope, selected, self.logger, int(cfg["batch_size"]),
+                               int(cfg["command_read_timeout"]))
+            if run.escalate and 2 not in run.levels and any(f["status"] == ALERT for f in findings):
+                level2 = [c for c in checks_for([2]) if c.id not in run.check_ids]
+                if level2:
+                    self.logger.info("Level 1 found alerts, running Level 2.")
+                    run.escalated = True
+                    unreachable = {f["device"] for f in findings if f["check"] in ("reachability", "platform")}
+                    execute(run, [d for d in scope if d.name not in unreachable], level2, self.logger,
+                            int(cfg["batch_size"]), int(cfg["command_read_timeout"]))
+            run.summary = summarize(run)
+            run.status = "completed"
+        except Exception as err:
+            run.status, run.error = "failed", str(err)[:2000]
+            raise
+        finally:
+            run.finished = timezone.now()
+            run.save()
+        summary = ", ".join(f"{count} {status}" for status, count in sorted(run.summary.items()))
+        self.logger.info("Done: %s.", summary or "no findings")
+        return f"{run.get_absolute_url()} {summary}"
+
+
+jobs = [CollectNetworkState, IndexConfigIPs, PurgeOldState, SiteHealthCheck]
 register_jobs(*jobs)
