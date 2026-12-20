@@ -9,7 +9,7 @@ from nautobot.dcim.models import Device, Location
 from nautobot.extras.models import Role
 
 from .collector.indexer import reindex
-from .collector.profiles import DATA_TYPES, DEFAULT_DATA_TYPES, PROFILES, access_port_filter
+from .collector.profiles import DATA_TYPES, DEFAULT_DATA_TYPES, PROFILES, access_port_filter, get_profile
 from .models import ArpEntry, DeviceCollectionStatus, HostLocation, StateSnapshot
 
 name = "Network State"  # pylint: disable=invalid-name
@@ -28,6 +28,8 @@ def device_scope(devices=None, locations=None, roles=None, include_inactive=Fals
     """Devices on supported platforms, filtered by the job inputs."""
     queryset = Device.objects.filter(platform__network_driver__in=list(PROFILES))
     queryset = queryset.exclude(primary_ip4__isnull=True, primary_ip6__isnull=True)
+    # Panorama is a management server, not a firewall: it has no ARP or routing table to collect.
+    queryset = queryset.exclude(device_type__model__icontains="panorama")
     if not include_inactive:
         queryset = queryset.filter(status__name="Active")
     if devices:
@@ -128,7 +130,8 @@ class CollectNetworkState(_ScopeMixin, Job):
                     self.logger.debug("Skipped %s: %s", data_type, reason, extra={"object": device})
                 for data_type, value in data.items():
                     totals["snapshots"] += int(save_snapshot(device, data_type, value, now))
-                if "mac" in data:
+                profile = get_profile(device.platform.network_driver) or {}
+                if "mac" in data and profile.get("host_locations", True):
                     ports = access_port_filter(
                         data["mac"], data.get("interfaces", []), data.get("cdp", []),
                         cfg["max_macs_per_access_port"],

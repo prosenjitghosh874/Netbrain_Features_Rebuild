@@ -53,7 +53,8 @@ def collect_device(task: Task, data_types, collect_vrf_arp=True, read_timeout=12
         if data_type in TEXT_TYPES:
             data[data_type] = clean_config(output)
             continue
-        rows = NORMALIZERS[data_type](parse(ntc_platform, command, output))
+        kwargs = {"raw_names": True} if profile.get("raw_interface_names") and data_type in ("arp", "routes") else {}
+        rows = NORMALIZERS[data_type](parse(ntc_platform, command, output), **kwargs)
         if data_type == "arp" and collect_vrf_arp and profile.get("vrf_list"):
             vrf_output = conn.send_command(profile["vrf_list"], read_timeout=read_timeout)
             if not _CLI_ERROR.search(vrf_output or ""):

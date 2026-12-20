@@ -37,6 +37,18 @@ class CollectTaskTest(TestCase):
         self.assertNotIn("interfaces", result["data"])
         self.assertIn("interfaces", result["skipped"])
 
+    def test_panos_firewall_arp_and_routes(self):
+        conn = FakeConnection()
+        result = collect_device(fake_task(conn, platform="paloalto_panos"), ALL_TYPES).result
+        self.assertEqual(set(result["data"]), {"arp", "routes"})
+        self.assertEqual(conn.sent, ["show arp all", "show routing route"])
+        arp = result["data"]["arp"]
+        self.assertEqual([row["ip"] for row in arp], ["10.10.1.1", "10.20.0.55"])  # incomplete entry dropped
+        self.assertEqual(arp[1], {"ip": "10.20.0.55", "mac": "aabbccddee01", "interface": "ethernet1/2.20",
+                                  "vrf": "", "own": False})
+        self.assertIn({"vrf": "", "prefix": "0.0.0.0/0", "protocol": "A S", "nexthop_ip": "10.10.1.254",
+                       "nexthop_if": "ethernet1/1"}, result["data"]["routes"])
+
     def test_unsupported_platform_fails(self):
         result = collect_device(fake_task(FakeConnection(), platform="juniper_junos"), ["arp"])
         self.assertTrue(result.failed)
@@ -120,6 +132,27 @@ class CollectorJobTest(TransactionTestCase):
             create_job_result_and_run_job("nautobot_network_state.jobs", "CollectNetworkState", data_types=ALL_TYPES)
         self.assertEqual(StateSnapshot.objects.count(), before)
         self.assertEqual(HostLocation.objects.count(), 3)
+
+    def test_firewall_feeds_arp_but_not_host_locations(self):
+        firewall = make_device("fw-01", driver="paloalto_panos", with_interfaces=False)
+        with mock.patch("nautobot_network_state.jobs.device_scope") as scope, \
+                mock.patch("nautobot_network_state.collector.runner.run_batch", side_effect=self._fake_run_batch_any):
+            from nautobot.dcim.models import Device  # pylint: disable=import-outside-toplevel
+
+            scope.return_value = Device.objects.filter(pk__in=[self.device.pk, firewall.pk]).select_related("platform")
+            job_result = create_job_result_and_run_job("nautobot_network_state.jobs", "CollectNetworkState")
+        self.assertEqual(job_result.status, "SUCCESS", job_result.result)
+        self.assertEqual(ArpEntry.objects.filter(device=firewall).count(), 2)
+        self.assertFalse(HostLocation.objects.filter(device=firewall).exists())
+        # The IP is now searchable, and the lookup names the firewall that saw it.
+        self.assertEqual(host_lookup("10.20.0.55")["arp"][0].device, firewall)
+
+    def _fake_run_batch_any(self, queryset, data_types, collect_vrf_arp, read_timeout):  # pylint: disable=unused-argument
+        results = {}
+        for device in queryset:
+            task = fake_task(FakeConnection(), platform=device.platform.network_driver, name=device.name)
+            results[device.name] = _Multi(collect_device(task, data_types, collect_vrf_arp))
+        return results
 
     def test_purge_job(self):
         old = timezone.now() - timezone.timedelta(days=120)

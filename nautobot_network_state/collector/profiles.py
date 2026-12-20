@@ -55,6 +55,22 @@ PROFILES = {
 # IOS-XE uses the IOS commands and templates.
 PROFILES["cisco_xe"] = PROFILES["cisco_ios"]
 
+# Palo Alto PAN-OS firewalls: ARP (IP to MAC behind the firewall) and routes only. Firewall ports are not
+# access ports, so their MAC tables are not used for host locations. Interface names are kept as PAN-OS
+# writes them (ethernet1/2.20), which is also how Nautobot names them.
+PROFILES["paloalto_panos"] = {
+    "ntc_platform": "paloalto_panos",
+    "commands": {
+        "arp": "show arp all",
+        # Legacy routing engine. Firewalls on the Advanced Routing Engine reply with an error and are skipped.
+        "routes": "show routing route",
+    },
+    "vrf_list": None,
+    "vrf_arp": None,
+    "raw_interface_names": True,
+    "host_locations": False,
+}
+
 TEXT_TYPES = {"running_config", "startup_config"}
 
 
@@ -77,8 +93,9 @@ def _vlan(value):
         return None
 
 
-def normalize_arp(rows, vrf=""):
-    """[{ip, mac, interface, vrf, static}] from 'show ip arp' rows. Incomplete entries are dropped."""
+def normalize_arp(rows, vrf="", raw_names=False):
+    """[{ip, mac, interface, vrf, own}] from 'show ip arp' / 'show arp all' rows. Incomplete entries are dropped."""
+    fix = (lambda name: (name or "").strip()) if raw_names else normalize_interface
     out = []
     for row in rows:
         mac = normalize_mac(row.get("mac_address"))
@@ -90,7 +107,7 @@ def normalize_arp(rows, vrf=""):
             {
                 "ip": ip,
                 "mac": mac,
-                "interface": normalize_interface(row.get("interface") or row.get("physical_interface")),
+                "interface": fix(row.get("interface") or row.get("physical_interface")),
                 "vrf": row.get("vrf") or vrf or "",
                 # IOS shows "-" as the age of the device's own interface addresses.
                 "own": age == "-",
@@ -153,9 +170,10 @@ def normalize_cdp(rows):
     ]
 
 
-def normalize_routes(rows):
+def normalize_routes(rows, raw_names=False):
     """[{vrf, prefix, protocol, nexthop_ip, nexthop_if}] from 'show ip route'. Uptime is dropped so unchanged
     tables hash the same between runs."""
+    fix = (lambda name: (name or "").strip()) if raw_names else normalize_interface
     out = []
     for row in rows:
         network = row.get("network")
@@ -165,9 +183,10 @@ def normalize_routes(rows):
             {
                 "vrf": row.get("vrf", "") or "",
                 "prefix": f"{network}/{row.get('prefix_length') or row.get('mask') or ''}".rstrip("/"),
-                "protocol": row.get("protocol", ""),
+                # PAN-OS has no protocol column; its flags (e.g. "A S") carry the same information.
+                "protocol": row.get("protocol") or (row.get("flags") or "").strip(),
                 "nexthop_ip": row.get("nexthop_ip", "") or "",
-                "nexthop_if": normalize_interface(row.get("nexthop_if", "")),
+                "nexthop_if": fix(row.get("nexthop_if", "")),
             }
         )
     return out

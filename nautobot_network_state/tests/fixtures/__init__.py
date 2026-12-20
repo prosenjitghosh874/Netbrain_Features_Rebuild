@@ -14,6 +14,9 @@ COMMAND_FILES = {
     "show ip route": "show_ip_route.txt",
     "show running-config": "running_config.txt",
     "show startup-config": "running_config.txt",
+    # Palo Alto PAN-OS
+    "show arp all": "panos_show_arp_all.txt",
+    "show routing route": "panos_show_routing_route.txt",
 }
 
 

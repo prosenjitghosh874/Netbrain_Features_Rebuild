@@ -7,14 +7,21 @@ Release 1 ships three things, all **read-only** on devices:
 
 | Feature | Where in Nautobot | What it does |
 |---|---|---|
-| Collector (feeds F1 later) | Jobs > Network State > **Collect Network State** | SSH to devices with the same Nornir credentials Golden Config uses, runs `show ip arp` (and per VRF), `show mac address-table`, `show interfaces status`, `show cdp neighbors detail`, `show ip route`, optionally `show running-config` / `show startup-config`. Stores a new snapshot only when a table changes, so 90 days stays small. |
+| Collector (feeds F1 later) | Jobs > Network State > **Collect Network State** | Cisco switches and routers: SSH to devices with the same Nornir credentials Golden Config uses, runs `show ip arp` (and per VRF), `show mac address-table`, `show interfaces status`, `show cdp neighbors detail`, `show ip route`, optionally `show running-config` / `show startup-config`. Stores a new snapshot only when a table changes, so 90 days stays small. |
 | One IP Table / MAC tracking (F3) | Apps > Network State > **Host Lookup (One IP Table)** | Search an IP or a MAC in any format (or 4+ hex digits) and get the last switch, port, VLAN and port description it was seen on, then its history. |
 | IP search across configs (F4) | Apps > Network State > **Config IP Search** | Search an IP or prefix and get every device whose running config mentions it, with the line and its block (for example `interface Vlan20: ip address 10.1.20.1 255.255.255.0`), grouped as Interface, ACL, Static route, NAT, SNMP, AAA, Routing protocol, Services, Other. |
 
 Also included: a **Network State** tab on each Device page (collection status, latest tables, hosts on its access
 ports), list views with CSV export, a read-only REST API, and a **Purge Old State** job for the 90-day window.
 
-Not in Release 1: State Diff and Config Diff pages (Release 2), port bounce and SNMP write (deferred).
+**Palo Alto firewalls (PAN-OS, from 0.1.1):** the collector runs `show arp all` and `show routing route` on
+devices whose platform network driver is `paloalto_panos`, so IPs behind firewalls show up in Host Lookup with the
+firewall and interface that saw them. Firewall MAC tables are not used for host locations, and Panorama is skipped.
+Firewalls on the Advanced Routing Engine answer `show routing route` with an error, so only their ARP is stored.
+Prisma Access (cloud) has no SSH or ARP API and is not collected.
+
+Not in Release 1: State Diff pages (Release 2), port bounce and SNMP write (deferred). Config diffing and the
+level 1 / level 2 health checks are covered by Rasul's custom jobs and are not part of this app.
 
 ## How it decides where a host is
 
@@ -35,7 +42,7 @@ The page shows the config date on every hit.
 ## Install on Nautobot Cloud
 
 1. Build the package (or download it from the pull request / release): `python -m build --sdist` gives
-   `dist/nautobot_network_state-0.1.0.tar.gz`.
+   `dist/nautobot_network_state-0.1.1.tar.gz`.
 2. In the Nautobot Cloud console open the instance, **Apps > Install Apps > Custom > Uploaded Package**, and drop in
    the `.tar.gz`. Module name: `nautobot_network_state`.
 3. In **Configure App** you can leave everything empty to use the defaults, or paste for example:
@@ -52,7 +59,7 @@ The page shows the config date on every hit.
 1. **Jobs > Jobs**: enable *Collect Network State*, *Index Config IPs* and *Purge Old State* (Nautobot installs jobs
    disabled).
 2. Run *Collect Network State* on one pilot location. Devices are picked when they have a platform with network
-   driver `cisco_ios`, `cisco_xe` or `cisco_nxos`, a primary IP, and status Active (tick *Include inactive* to widen).
+   driver `cisco_ios`, `cisco_xe`, `cisco_nxos` or `paloalto_panos`, a primary IP, and status Active (tick *Include inactive* to widen).
 3. Check the Job log: every device that failed is listed with its error, and *Apps > Network State > Collection
    Status* shows last attempt, last success and last error per device.
 4. Exit check from the design: look up a host you know in **Host Lookup** and compare the switch and port with
