@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+{% load helpers %}
+
+{% block title %}Host Lookup (One IP Table){% endblock title %}
+
+{% block content %}
+<div class="card mb-3">
+    <div class="card-header"><strong>Find where a host is connected</strong></div>
+    <div class="card-body">
+        <form method="get" class="row g-2 align-items-center">
+            <div class="col-md-6">
+                <input type="text" name="q" class="form-control" value="{{ result.query }}" autofocus
+                       placeholder="IP address (10.1.20.55) or MAC in any format (aabb.ccdd.eeff, aa:bb:..., or 4+ hex digits)">
+            </div>
+            <div class="col-auto"><button type="submit" class="btn btn-primary">Search</button></div>
+        </form>
+        <p class="text-muted small mt-2 mb-0">
+            Locations come from MAC tables on access ports (trunks and ports with a CDP switch or router neighbor are left out).
+            IPs come from router and L3 switch ARP tables, joined by MAC. History is kept for the retention window (default 90 days).
+        </p>
+    </div>
+</div>
+
+{% if result.error %}
+    <div class="alert alert-warning">{{ result.error }}</div>
+{% elif result.query %}
+    {% if result.current %}
+        <div class="card mb-3 border-success">
+            <div class="card-header"><strong>Last known location</strong></div>
+            <div class="card-body">
+                <table class="table table-sm mb-0">
+                    <tr><th style="width:200px">MAC</th><td><code>{{ result.current.mac_display }}</code></td></tr>
+                    <tr><th>IP addresses</th><td>{% for ip in result.current.known_ips %}<code>{{ ip }}</code>{% if not forloop.last %}, {% endif %}{% empty %}<span class="text-muted">none in ARP tables</span>{% endfor %}</td></tr>
+                    <tr><th>Switch</th><td><a href="{{ result.current.device.get_absolute_url }}">{{ result.current.device }}</a> {% if result.current.device.location %}({{ result.current.device.location }}){% endif %}</td></tr>
+                    <tr><th>Port</th><td>{% if result.current.interface %}<a href="{{ result.current.interface.get_absolute_url }}">{{ result.current.interface_name }}</a>{% else %}{{ result.current.interface_name }}{% endif %}{% if result.current.port_description %} <span class="text-muted">"{{ result.current.port_description }}"</span>{% endif %}</td></tr>
+                    <tr><th>VLAN</th><td>{{ result.current.vlan|placeholder }}</td></tr>
+                    <tr><th>First seen here</th><td>{{ result.current.first_seen }}</td></tr>
+                    <tr><th>Last seen</th><td>{{ result.current.last_seen }}</td></tr>
+                </table>
+            </div>
+        </div>
+    {% else %}
+        <div class="alert alert-info">
+            No switch port found for <code>{{ result.query }}</code>.
+            {% if result.arp %}It is in ARP tables (below), but its MAC was not seen on an access port: the host may be behind a
+            device that is not collected, or on a trunk or uplink.{% else %}It was not seen in any collected ARP or MAC table.{% endif %}
+        </div>
+    {% endif %}
+
+    <div class="card mb-3">
+        <div class="card-header"><strong>Location history</strong> <span class="badge bg-secondary">{{ result.locations|length }}</span></div>
+        <div class="card-body p-0">
+            <table class="table table-sm table-hover mb-0">
+                <thead><tr><th>MAC</th><th>IPs</th><th>Switch</th><th>Location</th><th>Port</th><th>Description</th><th>VLAN</th><th>First seen</th><th>Last seen</th></tr></thead>
+                <tbody>
+                {% for loc in result.locations %}
+                    <tr>
+                        <td><code>{{ loc.mac_display }}</code></td>
+                        <td>{% for ip in loc.known_ips %}<code>{{ ip }}</code>{% if not forloop.last %}<br>{% endif %}{% endfor %}</td>
+                        <td><a href="{{ loc.device.get_absolute_url }}">{{ loc.device }}</a></td>
+                        <td>{{ loc.device.location|placeholder }}</td>
+                        <td>{% if loc.interface %}<a href="{{ loc.interface.get_absolute_url }}">{{ loc.interface_name }}</a>{% else %}{{ loc.interface_name }}{% endif %}</td>
+                        <td>{{ loc.port_description|placeholder }}</td>
+                        <td>{{ loc.vlan|placeholder }}</td>
+                        <td>{{ loc.first_seen }}</td>
+                        <td>{{ loc.last_seen }}</td>
+                    </tr>
+                {% empty %}
+                    <tr><td colspan="9" class="text-muted">No switch port history.</td></tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <div class="card mb-3">
+        <div class="card-header"><strong>ARP history</strong> <span class="badge bg-secondary">{{ result.arp|length }}</span></div>
+        <div class="card-body p-0">
+            <table class="table table-sm table-hover mb-0">
+                <thead><tr><th>IP</th><th>MAC</th><th>Seen on</th><th>Interface</th><th>VRF</th><th>First seen</th><th>Last seen</th></tr></thead>
+                <tbody>
+                {% for entry in result.arp %}
+                    <tr>
+                        <td><code>{{ entry.ip_address }}</code></td>
+                        <td><code>{{ entry.mac_display }}</code></td>
+                        <td><a href="{{ entry.device.get_absolute_url }}">{{ entry.device }}</a></td>
+                        <td>{{ entry.interface_name|placeholder }}</td>
+                        <td>{{ entry.vrf|placeholder }}</td>
+                        <td>{{ entry.first_seen }}</td>
+                        <td>{{ entry.last_seen }}</td>
+                    </tr>
+                {% empty %}
+                    <tr><td colspan="7" class="text-muted">No ARP entries.</td></tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+{% endif %}
+{% endblock content %}

@@ -1,0 +1,42 @@
+-------------------------
+Device ID: closet-sw-02
+Entry address(es): 
+  IP address: 10.0.0.12
+Platform: cisco WS-C2960X-48FPD-L,  Capabilities: Switch IGMP 
+Interface: GigabitEthernet1/0/48,  Port ID (outgoing port): GigabitEthernet1/0/52
+Holdtime : 150 sec
+
+Version :
+Cisco IOS Software, C2960X Software (C2960X-UNIVERSALK9-M), Version 15.2(7)E4, RELEASE SOFTWARE (fc2)
+
+advertisement version: 2
+Native VLAN: 20
+Duplex: full
+
+-------------------------
+Device ID: AP-Lobby
+Entry address(es): 
+  IP address: 10.1.30.20
+Platform: cisco AIR-AP2802I-B-K9,  Capabilities: Router Trans-Bridge 
+Interface: GigabitEthernet1/0/10,  Port ID (outgoing port): GigabitEthernet0
+Holdtime : 120 sec
+
+Version :
+Cisco AP Software, ap3g3-k9w8 Version: 8.10.151.0
+
+advertisement version: 2
+Duplex: full
+
+-------------------------
+Device ID: core-01
+Entry address(es): 
+  IP address: 10.0.0.1
+Platform: cisco C9500-24Y4C,  Capabilities: Router Switch IGMP 
+Interface: TenGigabitEthernet1/1/1,  Port ID (outgoing port): TwentyFiveGigE1/0/1
+Holdtime : 140 sec
+
+Version :
+Cisco IOS Software [Cupertino], Catalyst L3 Switch Software (CAT9K_IOSXE), Version 17.9.4a, RELEASE SOFTWARE (fc3)
+
+advertisement version: 2
+Duplex: full

@@ -1,0 +1,214 @@
+"""Jobs: Collect Network State, Index Config IPs, Purge Old State. All are read-only on devices."""
+
+from datetime import timedelta
+
+from django.conf import settings
+from django.utils import timezone
+from nautobot.apps.jobs import BooleanVar, IntegerVar, Job, MultiChoiceVar, MultiObjectVar, register_jobs
+from nautobot.dcim.models import Device, Location
+from nautobot.extras.models import Role
+
+from .collector.indexer import reindex
+from .collector.profiles import DATA_TYPES, DEFAULT_DATA_TYPES, PROFILES, access_port_filter
+from .models import ArpEntry, DeviceCollectionStatus, HostLocation, StateSnapshot
+
+name = "Network State"  # pylint: disable=invalid-name
+
+
+def app_settings():
+    """This app's PLUGINS_CONFIG merged over its defaults."""
+    from . import NetworkStateConfig  # pylint: disable=import-outside-toplevel
+
+    merged = dict(NetworkStateConfig.default_settings)
+    merged.update(settings.PLUGINS_CONFIG.get("nautobot_network_state", {}))
+    return merged
+
+
+def device_scope(devices=None, locations=None, roles=None, include_inactive=False):
+    """Devices on supported platforms, filtered by the job inputs."""
+    queryset = Device.objects.filter(platform__network_driver__in=list(PROFILES))
+    queryset = queryset.exclude(primary_ip4__isnull=True, primary_ip6__isnull=True)
+    if not include_inactive:
+        queryset = queryset.filter(status__name="Active")
+    if devices:
+        queryset = queryset.filter(pk__in=[d.pk for d in devices])
+    if locations:
+        location_ids = set()
+        for location in locations:
+            location_ids.update(location.descendants(include_self=True).values_list("pk", flat=True))
+        queryset = queryset.filter(location__in=location_ids)
+    if roles:
+        queryset = queryset.filter(role__in=roles)
+    return queryset.select_related("location", "platform").order_by("location__name", "name")
+
+
+class _ScopeMixin:
+    devices = MultiObjectVar(model=Device, required=False, description="Leave empty for all devices in scope.")
+    locations = MultiObjectVar(model=Location, required=False, description="Includes child locations.")
+    roles = MultiObjectVar(model=Role, required=False, query_params={"content_types": "dcim.device"})
+    include_inactive = BooleanVar(default=False, description="Also include devices whose status is not Active.")
+
+
+class CollectNetworkState(_ScopeMixin, Job):
+    """Log in to devices over SSH (Nornir, the same credentials Golden Config uses) and store ARP, MAC,
+    interface, CDP and routing state. Updates the One IP Table and, optionally, the config IP index."""
+
+    data_types = MultiChoiceVar(
+        choices=tuple(DATA_TYPES.items()),
+        default=DEFAULT_DATA_TYPES,
+        required=False,
+        description="Running config is optional: Golden Config backups are used for config search otherwise.",
+    )
+    update_config_index = BooleanVar(default=True, description="Re-index IPs in configs that changed.")
+
+    class Meta:
+        name = "Collect Network State"
+        description = "Collect ARP, MAC, interface, CDP and route tables from devices (read-only show commands)."
+        has_sensitive_variables = False
+        soft_time_limit = 3 * 60 * 60
+        time_limit = 4 * 60 * 60
+
+    def run(  # pylint: disable=arguments-differ,too-many-arguments,too-many-locals
+        self, *, devices=None, locations=None, roles=None, include_inactive=False, data_types=None,
+        update_config_index=True,
+    ):
+        from .collector.runner import run_batch  # pylint: disable=import-outside-toplevel
+        from .collector.store import save_snapshot, update_arp_entries, update_host_locations  # pylint: disable=import-outside-toplevel
+
+        cfg = app_settings()
+        data_types = list(data_types or DEFAULT_DATA_TYPES)
+        scope = list(device_scope(devices, locations, roles, include_inactive))
+        if not scope:
+            self.logger.warning("No devices matched. Devices need a supported platform network driver "
+                                "(%s), a primary IP and Active status.", ", ".join(sorted(PROFILES)))
+            return "No devices in scope"
+        self.logger.info("Collecting %s from %d devices in batches of %d.", ", ".join(data_types), len(scope),
+                         cfg["batch_size"])
+
+        totals = {"ok": 0, "failed": 0, "snapshots": 0, "hosts_new": 0, "arp_new": 0}
+        succeeded = []
+        batch_size = max(int(cfg["batch_size"]), 1)
+        for start in range(0, len(scope), batch_size):
+            batch = scope[start : start + batch_size]
+            by_name = {device.name: device for device in batch}
+            now = timezone.now()
+            DeviceCollectionStatus.objects.bulk_create(
+                [DeviceCollectionStatus(device=device) for device in batch], ignore_conflicts=True
+            )
+            DeviceCollectionStatus.objects.filter(device__in=batch).update(last_attempt=now)
+            try:
+                results = run_batch(
+                    Device.objects.filter(pk__in=[d.pk for d in batch]),
+                    data_types,
+                    cfg["collect_vrf_arp"],
+                    cfg["command_read_timeout"],
+                )
+            except Exception as err:  # pylint: disable=broad-except
+                self.logger.error("Batch %d failed to start: %s", start // batch_size + 1, err)
+                totals["failed"] += len(batch)
+                continue
+
+            for host_name, multi_result in results.items():
+                device = by_name.get(host_name)
+                if device is None:
+                    continue
+                result = multi_result[0]
+                if multi_result.failed or not isinstance(result.result, dict):
+                    if result.exception is not None:
+                        error = f"{type(result.exception).__name__}: {result.exception}"
+                    else:
+                        error = str(result.result)
+                    error = error.strip()[:2000] or "unknown error"
+                    self.logger.warning("Collection failed: %s", error.splitlines()[0], extra={"object": device})
+                    DeviceCollectionStatus.objects.filter(device=device).update(last_error=error)
+                    totals["failed"] += 1
+                    continue
+                data = result.result["data"]
+                for data_type, reason in result.result["skipped"].items():
+                    self.logger.debug("Skipped %s: %s", data_type, reason, extra={"object": device})
+                for data_type, value in data.items():
+                    totals["snapshots"] += int(save_snapshot(device, data_type, value, now))
+                if "mac" in data:
+                    ports = access_port_filter(
+                        data["mac"], data.get("interfaces", []), data.get("cdp", []),
+                        cfg["max_macs_per_access_port"],
+                    )
+                    created, _ = update_host_locations(device, data["mac"], ports, data.get("interfaces", []), now)
+                    totals["hosts_new"] += created
+                if "arp" in data:
+                    created, _ = update_arp_entries(device, data["arp"], now)
+                    totals["arp_new"] += created
+                DeviceCollectionStatus.objects.filter(device=device).update(last_success=now, last_error="")
+                totals["ok"] += 1
+                succeeded.append(device)
+            self.logger.info("Batch %d done: %d of %d devices processed so far.", start // batch_size + 1,
+                             min(start + batch_size, len(scope)), len(scope))
+
+        if update_config_index:
+            indexed, rows, missing = reindex(scope, logger=self.logger)
+            self.logger.info("Config IP index: %d devices re-indexed (%d addresses); %d devices have no config "
+                             "backup yet.", indexed, rows, len(missing))
+
+        summary = (f"{totals['ok']} devices collected, {totals['failed']} failed, {totals['snapshots']} changed "
+                   f"tables stored, {totals['hosts_new']} new host locations, {totals['arp_new']} new ARP entries.")
+        self.logger.info(summary)
+        if totals["failed"] and not totals["ok"]:
+            raise RuntimeError("Collection failed on every device. " + summary)
+        return summary
+
+
+class IndexConfigIPs(_ScopeMixin, Job):
+    """Rebuild the IP-in-config index from the newest running config per device (Golden Config backup or the
+    collector's own capture, whichever is newer)."""
+
+    force = BooleanVar(default=False, description="Re-index every device even if its config has not changed.")
+
+    class Meta:
+        name = "Index Config IPs"
+        description = "Rebuild the index used by Config IP Search from Golden Config backups. No device access."
+        has_sensitive_variables = False
+
+    def run(self, *, devices=None, locations=None, roles=None, include_inactive=False, force=False):  # pylint: disable=arguments-differ
+        scope = list(device_scope(devices, locations, roles, include_inactive))
+        indexed, rows, missing = reindex(scope, force=force, logger=self.logger)
+        for device in missing[:50]:
+            self.logger.warning("No running config available (no Golden Config backup or collector capture).",
+                                extra={"object": device})
+        summary = f"{indexed} devices re-indexed, {rows} addresses indexed, {len(missing)} devices without a config."
+        self.logger.info(summary)
+        return summary
+
+
+class PurgeOldState(Job):
+    """Delete state older than the retention window (default 90 days)."""
+
+    retention_days = IntegerVar(required=False, min_value=1,
+                                description="Leave empty to use the app setting (default 90).")
+
+    class Meta:
+        name = "Purge Old State"
+        description = "Delete snapshots, host locations and ARP entries not seen within the retention window."
+        has_sensitive_variables = False
+
+    def run(self, *, retention_days=None):  # pylint: disable=arguments-differ
+        days = retention_days or int(app_settings()["retention_days"])
+        cutoff = timezone.now() - timedelta(days=days)
+        # Keep the newest snapshot per device and type even if old, so "state at time T" still has a baseline.
+        deleted_snapshots = 0
+        old = StateSnapshot.objects.filter(last_confirmed__lt=cutoff)
+        newest_ids = set(
+            StateSnapshot.objects.order_by("device_id", "data_type", "-captured_at")
+            .distinct("device_id", "data_type")
+            .values_list("pk", flat=True)
+        )
+        deleted_snapshots = old.exclude(pk__in=newest_ids).delete()[0]
+        deleted_hosts = HostLocation.objects.filter(last_seen__lt=cutoff).delete()[0]
+        deleted_arp = ArpEntry.objects.filter(last_seen__lt=cutoff).delete()[0]
+        summary = (f"Retention {days} days: deleted {deleted_snapshots} snapshots, {deleted_hosts} host locations, "
+                   f"{deleted_arp} ARP entries.")
+        self.logger.info(summary)
+        return summary
+
+
+jobs = [CollectNetworkState, IndexConfigIPs, PurgeOldState]
+register_jobs(*jobs)

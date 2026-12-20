@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nautobot-network-state"
+version = "0.1.0"
+description = "Network State: NetBrain replacement features for Nautobot (state collection, One IP Table, IP search across configs)."
+readme = "README.md"
+requires-python = ">=3.10,<3.14"
+authors = [{ name = "Network Engineering" }]
+dependencies = [
+    "nautobot>=3.2.0,<4.0.0",
+    "nautobot-plugin-nornir>=3.2.0,<4.0.0",
+    "ntc-templates>=4.0.0",
+    "netutils>=1.6.0",
+]
+
+[project.optional-dependencies]
+dev = ["nautobot-golden-config>=3.0.0,<4.0.0"]
+
+[tool.setuptools.packages.find]
+include = ["nautobot_network_state*"]
+
+[tool.setuptools.package-data]
+nautobot_network_state = ["templates/**/*.html", "tests/fixtures/*.txt"]

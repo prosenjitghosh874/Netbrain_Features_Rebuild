@@ -1,0 +1,2 @@
+Protocol  Address          Age (min)  Hardware Addr   Type   Interface
+Internet  192.168.0.10            5   0050.5600.0010  ARPA   GigabitEthernet0/0

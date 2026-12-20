@@ -1,0 +1,30 @@
+"""Menu entries under Apps > Network State."""
+
+from nautobot.apps.ui import NavMenuGroup, NavMenuItem, NavMenuTab
+
+menu_items = (
+    NavMenuTab(
+        name="Apps",
+        groups=(
+            NavMenuGroup(
+                name="Network State",
+                weight=200,
+                items=(
+                    NavMenuItem(link="plugins:nautobot_network_state:host_lookup", name="Host Lookup (One IP Table)",
+                                permissions=["nautobot_network_state.view_hostlocation"], weight=100),
+                    NavMenuItem(link="plugins:nautobot_network_state:config_ip_search", name="Config IP Search",
+                                permissions=["nautobot_network_state.view_configipindex"], weight=200),
+                    NavMenuItem(link="plugins:nautobot_network_state:hostlocation_list", name="Host Locations",
+                                permissions=["nautobot_network_state.view_hostlocation"], weight=300),
+                    NavMenuItem(link="plugins:nautobot_network_state:arpentry_list", name="ARP Entries",
+                                permissions=["nautobot_network_state.view_arpentry"], weight=400),
+                    NavMenuItem(link="plugins:nautobot_network_state:statesnapshot_list", name="State Snapshots",
+                                permissions=["nautobot_network_state.view_statesnapshot"], weight=500),
+                    NavMenuItem(link="plugins:nautobot_network_state:devicecollectionstatus_list",
+                                name="Collection Status",
+                                permissions=["nautobot_network_state.view_devicecollectionstatus"], weight=600),
+                ),
+            ),
+        ),
+    ),
+)

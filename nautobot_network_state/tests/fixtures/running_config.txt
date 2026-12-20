@@ -1,0 +1,39 @@
+Building configuration...
+
+Current configuration : 2154 bytes
+!
+! Last configuration change at 10:12:01 UTC Fri Dec 18 2026 by itncm
+!
+version 17.9
+hostname access-sw-01
+!
+interface Vlan20
+ description Users
+ ip address 10.1.20.1 255.255.255.0
+ ip helper-address 10.9.9.10
+ standby 1 ip 10.1.20.254
+!
+interface Loopback0
+ ip address 10.255.0.1 255.255.255.255
+ ipv6 address 2001:db8:20::1/64
+!
+interface GigabitEthernet1/0/5
+ description Desk 12
+ switchport access vlan 20
+!
+router ospf 1
+ network 10.1.20.0 0.0.0.255 area 0
+!
+ip route 0.0.0.0 0.0.0.0 10.0.0.1
+ip route 172.16.0.0 255.255.0.0 10.0.0.2
+ip access-list extended MGMT-IN
+ permit tcp 10.9.0.0 0.0.255.255 any eq 22
+ permit ip host 10.1.20.55 any
+access-list 10 permit 10.9.9.0 0.0.0.255
+snmp-server host 10.9.9.20 version 2c public
+tacacs server ISE1
+ address ipv4 10.9.9.30
+ntp server 10.9.9.40
+logging host 10.9.9.50
+snmp-server view ALL 1.3.6.1.4.1 included
+end

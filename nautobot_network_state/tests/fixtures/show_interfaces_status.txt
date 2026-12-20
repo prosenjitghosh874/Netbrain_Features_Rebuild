@@ -1,0 +1,7 @@
+
+Port      Name               Status       Vlan       Duplex  Speed Type
+Gi1/0/5   Desk 12            connected    20         a-full a-1000 10/100/1000BaseTX
+Gi1/0/6   Printer            connected    20         a-full  a-100 10/100/1000BaseTX
+Gi1/0/10  AP-Lobby           connected    30         a-full a-1000 10/100/1000BaseTX
+Gi1/0/48  to-closet-sw       connected    20         a-full a-1000 10/100/1000BaseTX
+Te1/1/1   Uplink core        connected    trunk        full    10G SFP-10GBase-SR

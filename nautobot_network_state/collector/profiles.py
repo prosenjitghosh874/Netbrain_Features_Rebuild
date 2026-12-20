@@ -1,0 +1,225 @@
+"""Which show commands to run per platform, and how to turn TextFSM output into stored rows.
+
+Everything here is pure Python (no Django), so parsing can be unit tested with captured device output.
+"""
+
+from ntc_templates.parse import parse_output
+
+from ..utils import looks_like_port, normalize_interface, normalize_mac
+
+# Data types the collector knows. Keys are stored in StateSnapshot.data_type.
+DATA_TYPES = {
+    "arp": "ARP table",
+    "mac": "MAC address table",
+    "interfaces": "Interface status",
+    "cdp": "CDP neighbors",
+    "routes": "Routing table",
+    "running_config": "Running config",
+    "startup_config": "Startup config",
+}
+
+# Collected by default. Running config comes from Golden Config when it is installed, so it is opt-in here.
+DEFAULT_DATA_TYPES = ["arp", "mac", "interfaces", "cdp", "routes"]
+
+# network_driver (Nautobot Platform) -> profile
+PROFILES = {
+    "cisco_ios": {
+        "ntc_platform": "cisco_ios",
+        "commands": {
+            "arp": "show ip arp",
+            "mac": "show mac address-table",
+            "interfaces": "show interfaces status",
+            "cdp": "show cdp neighbors detail",
+            "routes": "show ip route",
+            "running_config": "show running-config",
+            "startup_config": "show startup-config",
+        },
+        "vrf_list": "show vrf",
+        "vrf_arp": "show ip arp vrf {vrf}",
+    },
+    "cisco_nxos": {
+        "ntc_platform": "cisco_nxos",
+        "commands": {
+            "arp": "show ip arp detail vrf all",
+            "mac": "show mac address-table",
+            "interfaces": "show interface status",
+            "cdp": "show cdp neighbors detail",
+            "routes": "show ip route",
+            "running_config": "show running-config",
+            "startup_config": "show startup-config",
+        },
+        "vrf_list": None,  # "vrf all" already covers every VRF
+        "vrf_arp": None,
+    },
+}
+# IOS-XE uses the IOS commands and templates.
+PROFILES["cisco_xe"] = PROFILES["cisco_ios"]
+
+TEXT_TYPES = {"running_config", "startup_config"}
+
+
+def get_profile(network_driver):
+    """Profile for a Nautobot network_driver, or None if the platform is not supported yet."""
+    return PROFILES.get(network_driver or "")
+
+
+def parse(ntc_platform, command, output):
+    """Run TextFSM on one command's output. Returns [] when the output is empty or has no template match."""
+    if not output or not output.strip():
+        return []
+    return parse_output(platform=ntc_platform, command=command, data=output)
+
+
+def _vlan(value):
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def normalize_arp(rows, vrf=""):
+    """[{ip, mac, interface, vrf, static}] from 'show ip arp' rows. Incomplete entries are dropped."""
+    out = []
+    for row in rows:
+        mac = normalize_mac(row.get("mac_address"))
+        ip = row.get("ip_address")
+        if not mac or not ip:
+            continue
+        age = str(row.get("age", "")).strip()
+        out.append(
+            {
+                "ip": ip,
+                "mac": mac,
+                "interface": normalize_interface(row.get("interface") or row.get("physical_interface")),
+                "vrf": row.get("vrf") or vrf or "",
+                # IOS shows "-" as the age of the device's own interface addresses.
+                "own": age == "-",
+            }
+        )
+    return out
+
+
+def normalize_mac_table(rows):
+    """[{mac, vlan, port, type}] from 'show mac address-table' rows (IOS and NX-OS)."""
+    out = []
+    for row in rows:
+        mac = normalize_mac(row.get("destination_address") or row.get("mac_address"))
+        ports = row.get("destination_port") or row.get("ports") or []
+        if isinstance(ports, str):
+            ports = [ports]
+        if not mac:
+            continue
+        for port in ports:
+            out.append(
+                {
+                    "mac": mac,
+                    "vlan": _vlan(row.get("vlan_id")),
+                    "port": normalize_interface(port) if looks_like_port(port) else port,
+                    "type": str(row.get("type", "")).lower(),
+                }
+            )
+    return out
+
+
+def normalize_interfaces(rows):
+    """[{port, description, status, vlan, duplex, speed, type}] from 'show interfaces status'."""
+    return [
+        {
+            "port": normalize_interface(row.get("port")),
+            "description": (row.get("name") or "").strip(),
+            "status": row.get("status", ""),
+            "vlan": str(row.get("vlan_id", "")).strip(),
+            "duplex": row.get("duplex", ""),
+            "speed": row.get("speed", ""),
+            "type": (row.get("type") or "").strip(),
+        }
+        for row in rows
+        if row.get("port")
+    ]
+
+
+def normalize_cdp(rows):
+    """[{local_port, neighbor, neighbor_port, platform, mgmt_ip, capabilities}] from 'show cdp neighbors detail'."""
+    return [
+        {
+            "local_port": normalize_interface(row.get("local_interface")),
+            "neighbor": row.get("neighbor_name", ""),
+            "neighbor_port": normalize_interface(row.get("neighbor_interface")),
+            "platform": (row.get("platform") or "").strip(),
+            "mgmt_ip": row.get("mgmt_address", ""),
+            "capabilities": (row.get("capabilities") or "").strip(),
+        }
+        for row in rows
+    ]
+
+
+def normalize_routes(rows):
+    """[{vrf, prefix, protocol, nexthop_ip, nexthop_if}] from 'show ip route'. Uptime is dropped so unchanged
+    tables hash the same between runs."""
+    out = []
+    for row in rows:
+        network = row.get("network")
+        if not network:
+            continue
+        out.append(
+            {
+                "vrf": row.get("vrf", "") or "",
+                "prefix": f"{network}/{row.get('prefix_length') or row.get('mask') or ''}".rstrip("/"),
+                "protocol": row.get("protocol", ""),
+                "nexthop_ip": row.get("nexthop_ip", "") or "",
+                "nexthop_if": normalize_interface(row.get("nexthop_if", "")),
+            }
+        )
+    return out
+
+
+NORMALIZERS = {
+    "arp": normalize_arp,
+    "mac": normalize_mac_table,
+    "interfaces": normalize_interfaces,
+    "cdp": normalize_cdp,
+    "routes": normalize_routes,
+}
+
+# Sort keys so the same table always serializes (and hashes) the same way.
+SORT_KEYS = {
+    "arp": lambda r: (r["vrf"], r["ip"], r["mac"]),
+    "mac": lambda r: (r["vlan"] if r["vlan"] is not None else -1, r["mac"], r["port"]),
+    "interfaces": lambda r: r["port"],
+    "cdp": lambda r: (r["local_port"], r["neighbor"]),
+    "routes": lambda r: (r["vrf"], r["prefix"], r["nexthop_ip"], r["nexthop_if"]),
+}
+
+
+def is_network_neighbor(capabilities):
+    """True if a CDP neighbor is a switch or router (an uplink), not an AP, phone or host.
+
+    IOS examples: "Router Switch IGMP" (switch), "Router Trans-Bridge" (AP), "Host Phone Two-port Mac Relay" (phone).
+    """
+    caps = (capabilities or "").lower()
+    if "trans-bridge" in caps or "phone" in caps or "host" in caps.split():
+        return False
+    return "switch" in caps or "router" in caps
+
+
+def access_port_filter(mac_rows, interface_rows, cdp_rows, max_macs_per_port=0):
+    """Return the set of ports where a host's MAC counts as the host's location.
+
+    A port is excluded when it is a trunk (VLAN column "trunk" in show interfaces status), when CDP sees a
+    switch or router on it, or when it has more than max_macs_per_port MACs (unmanaged switch). AP ports stay in.
+    """
+    trunk_ports = {row["port"] for row in interface_rows if row["vlan"].lower() == "trunk"}
+    uplinks = {row["local_port"] for row in cdp_rows if is_network_neighbor(row["capabilities"])}
+    counts = {}
+    for row in mac_rows:
+        counts[row["port"]] = counts.get(row["port"], 0) + 1
+    ports = set()
+    for port, count in counts.items():
+        if not looks_like_port(port):
+            continue
+        if port in trunk_ports or port in uplinks:
+            continue
+        if max_macs_per_port and count > max_macs_per_port:
+            continue
+        ports.add(port)
+    return ports

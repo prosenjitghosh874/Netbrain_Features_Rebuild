@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% load helpers %}
+
+{% block title %}Config IP Search{% endblock title %}
+
+{% block content %}
+<div class="card mb-3">
+    <div class="card-header"><strong>Search an IP or prefix across running configs</strong></div>
+    <div class="card-body">
+        <form method="get" class="row g-2 align-items-center">
+            <div class="col-md-5">
+                <input type="text" name="q" class="form-control" value="{{ query }}" autofocus
+                       placeholder="10.1.20.5, 10.1.20.0/24 or 10.1.20.0 255.255.255.0">
+            </div>
+            <div class="col-auto form-check ms-2">
+                <input class="form-check-input" type="checkbox" name="containing" id="containing" {% if containing %}checked{% endif %}>
+                <label class="form-check-label" for="containing">Also show interfaces whose subnet contains this IP</label>
+            </div>
+            <div class="col-auto"><button type="submit" class="btn btn-primary">Search</button></div>
+        </form>
+        <p class="text-muted small mt-2 mb-0">
+            {{ indexed_devices }} devices indexed. Configs come from {% if golden_config %}Golden Config backups, or the collector's own capture when that is newer{% else %}the collector's running-config capture{% endif %}.
+            Run the <em>Index Config IPs</em> job after a backup to refresh.
+        </p>
+    </div>
+</div>
+
+{% if error %}
+    <div class="alert alert-warning">{{ error }}</div>
+{% elif query %}
+    <p><strong>{{ total }}</strong> matching lines on <strong>{{ device_count }}</strong> devices.{% if truncated %} Showing the first 2,000; narrow the search.{% endif %}</p>
+    {% for label, rows in groups.items %}
+        <div class="card mb-3">
+            <div class="card-header"><strong>{{ label }}</strong> <span class="badge bg-secondary">{{ rows|length }}</span></div>
+            <div class="card-body p-0">
+                <table class="table table-sm table-hover mb-0">
+                    <thead><tr><th>Device</th><th>Location</th><th>Block</th><th>Line</th><th>Config date</th></tr></thead>
+                    <tbody>
+                    {% for hit in rows %}
+                        <tr>
+                            <td><a href="{{ hit.device.get_absolute_url }}">{{ hit.device }}</a></td>
+                            <td>{{ hit.device.location|placeholder }}</td>
+                            <td>{% if hit.parent %}<code>{{ hit.parent }}</code>{% else %}<span class="text-muted">global</span>{% endif %}</td>
+                            <td><code>{{ hit.line }}</code></td>
+                            <td><span title="{{ hit.config_source }}">{{ hit.config_date|placeholder }}</span></td>
+                        </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    {% empty %}
+        <div class="alert alert-info">No config line mentions <code>{{ query }}</code>.</div>
+    {% endfor %}
+{% endif %}
+{% endblock content %}

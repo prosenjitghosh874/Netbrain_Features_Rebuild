@@ -1,0 +1,65 @@
+{% extends "dcim/device.html" %}
+{% load helpers %}
+
+{% block title %}{{ object }} - Network State{% endblock title %}
+
+{% block content %}
+<div class="row">
+    <div class="col-md-5">
+        <div class="card mb-3">
+            <div class="card-header"><strong>Collection</strong></div>
+            <table class="table table-sm mb-0">
+                <tr><th>Last attempt</th><td>{{ status.last_attempt|placeholder }}</td></tr>
+                <tr><th>Last success</th><td>{{ status.last_success|placeholder }}</td></tr>
+                <tr><th>Last error</th><td>{% if status.last_error %}<pre class="mb-0 small">{{ status.last_error|truncatechars:500 }}</pre>{% else %}<span class="text-muted">none</span>{% endif %}</td></tr>
+            </table>
+        </div>
+        <div class="card mb-3">
+            <div class="card-header"><strong>Latest state</strong></div>
+            <table class="table table-sm table-hover mb-0">
+                <thead><tr><th>Data</th><th>Rows</th><th>Changed</th><th>Confirmed</th></tr></thead>
+                <tbody>
+                {% for snap in snapshots %}
+                    <tr>
+                        <td><a href="{{ snap.get_absolute_url }}">{{ snap.get_data_type_display }}</a></td>
+                        <td>{{ snap.row_count }}</td>
+                        <td>{{ snap.captured_at }}</td>
+                        <td>{{ snap.last_confirmed }}</td>
+                    </tr>
+                {% empty %}
+                    <tr><td colspan="4" class="text-muted">Not collected yet.</td></tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+    <div class="col-md-7">
+        <div class="card mb-3">
+            <div class="card-header"><strong>Hosts on access ports</strong> <span class="badge bg-secondary">{{ host_count }}</span></div>
+            <table class="table table-sm table-hover mb-0">
+                <thead><tr><th>Port</th><th>MAC</th><th>VLAN</th><th>Description</th><th>Last seen</th></tr></thead>
+                <tbody>
+                {% for loc in hosts_page %}
+                    <tr>
+                        <td>{{ loc.interface_name }}</td>
+                        <td><a href="{% url 'plugins:nautobot_network_state:host_lookup' %}?q={{ loc.mac }}"><code>{{ loc.mac_display }}</code></a></td>
+                        <td>{{ loc.vlan|placeholder }}</td>
+                        <td>{{ loc.port_description|placeholder }}</td>
+                        <td>{{ loc.last_seen }}</td>
+                    </tr>
+                {% empty %}
+                    <tr><td colspan="5" class="text-muted">No hosts seen.</td></tr>
+                {% endfor %}
+                </tbody>
+            </table>
+            {% if hosts_page.has_other_pages %}
+            <div class="card-footer">
+                {% if hosts_page.has_previous %}<a href="?tab=network_state&page={{ hosts_page.previous_page_number }}">&laquo; Previous</a>{% endif %}
+                Page {{ hosts_page.number }} of {{ hosts_page.paginator.num_pages }}
+                {% if hosts_page.has_next %}<a href="?tab=network_state&page={{ hosts_page.next_page_number }}">Next &raquo;</a>{% endif %}
+            </div>
+            {% endif %}
+        </div>
+    </div>
+</div>
+{% endblock content %}
