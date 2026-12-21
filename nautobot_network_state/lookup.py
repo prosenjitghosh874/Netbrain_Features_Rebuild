@@ -38,8 +38,17 @@ def host_lookup(query):
     else:
         fragment = mac_fragment(query)
         if len(fragment) < 4 or len(fragment) != len(query.replace(":", "").replace("-", "").replace(".", "")):
-            result["error"] = "Enter an IP address, a full MAC, or at least 4 hex digits of a MAC."
-            return result
+            # Not a MAC: try it as a DNS name (filled in by Resolve DNS on the One-IP Table).
+            arp = ArpEntry.objects.filter(dns_name__icontains=query)
+            if not arp.exists():
+                result["error"] = ("Enter an IP address, a MAC (full or at least 4 hex digits), or a DNS name "
+                                   "that has been resolved in the One-IP Table.")
+                return result
+            result["kind"] = "dns"
+            macs = set(arp.values_list("mac", flat=True)[:MAX_RESULTS])
+            locations = HostLocation.objects.filter(mac__in=macs)
+            fragment = None
+    if result["kind"] is None:
         result["kind"] = "partial_mac"
         arp = ArpEntry.objects.filter(mac__contains=fragment)
         locations = HostLocation.objects.filter(mac__contains=fragment)
@@ -48,7 +57,11 @@ def host_lookup(query):
     result["locations"] = list(
         locations.select_related("device", "device__location", "interface").order_by("-last_seen")[:MAX_RESULTS]
     )
-    result["current"] = result["locations"][0] if result["locations"] else None
+    # Prefer a real access port; a "possible" port (unmanaged switch or hub behind it) only when nothing better.
+    result["current"] = next(
+        (loc for loc in result["locations"] if loc.kind == "access"),
+        result["locations"][0] if result["locations"] else None,
+    )
     # Attach the IPs known for each MAC so the location table can show them.
     ips_by_mac = {}
     for entry in ArpEntry.objects.filter(mac__in={loc.mac for loc in result["locations"]}).order_by("-last_seen"):

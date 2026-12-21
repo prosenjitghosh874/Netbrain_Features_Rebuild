@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nautobot-network-state"
-version = "0.2.0"
+version = "0.3.0"
 description = "Network State: NetBrain replacement features for Nautobot (state collection, One IP Table, IP search across configs, site health check)."
 readme = "README.md"
 requires-python = ">=3.10,<3.14"
@@ -14,6 +14,7 @@ dependencies = [
     "nautobot-plugin-nornir>=3.2.0,<4.0.0",
     "ntc-templates>=4.0.0",
     "netutils>=1.6.0",
+    "dnspython>=2.4.0",
 ]
 
 [project.optional-dependencies]

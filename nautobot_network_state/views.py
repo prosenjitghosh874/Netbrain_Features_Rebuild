@@ -6,6 +6,10 @@ from django.contrib import messages
 from django.contrib.auth.mixins import PermissionRequiredMixin
 from django.core.paginator import Paginator
 from django.shortcuts import get_object_or_404, redirect, render
+from django.http import StreamingHttpResponse
+from django.urls import reverse
+from django.utils import timezone
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.generic import View
 from nautobot.apps import ui
 from nautobot.apps.views import ObjectDetailViewMixin, ObjectListViewMixin
@@ -17,11 +21,13 @@ from . import filters, models, tables
 from .api import serializers
 from .collector.indexer import golden_config_installed
 from .config_index import CATEGORY_LABELS
+from . import forms
 from .forms import HealthCheckForm
 from .health.checks import CHECKS, STATUS_ORDER, checks_for
 from .health.intent import parse_request
 from .health.report import text_report
 from .lookup import config_ip_search, host_lookup
+from .one_ip import annotate_one_ip
 
 
 class HostLookupView(PermissionRequiredMixin, View):
@@ -128,10 +134,78 @@ class HostLocationUIViewSet(_ReadOnlyViewSet):
 
 
 class ArpEntryUIViewSet(_ReadOnlyViewSet):
-    queryset = models.ArpEntry.objects.select_related("device")
+    """The One-IP Table: every IP seen in ARP tables with its switch port, vendor, DNS name and gateway."""
+
+    queryset = annotate_one_ip(models.ArpEntry.objects.all())
     filterset_class = filters.ArpEntryFilterSet
+    filterset_form_class = forms.OneIPFilterForm
     table_class = tables.ArpEntryTable
     serializer_class = serializers.ArpEntrySerializer
+
+    def get_extra_context(self, request, instance=None):
+        context = super().get_extra_context(request, instance)
+        if self.action == "list":
+            job = JobModel.objects.filter(module_name="nautobot_network_state.jobs", job_class_name="ResolveDNSNames").first()
+            context["resolve_all_job"] = job
+            context["unknown_only"] = request.GET.get("unknown_only") in ("true", "True", "on", "1")
+            context["search_q"] = request.GET.get("q", "")
+        return context
+
+
+class OneIPExportView(PermissionRequiredMixin, View):
+    """CSV of the One-IP Table with the same search and filters as the page, all rows (not just one page)."""
+
+    permission_required = ["nautobot_network_state.view_arpentry"]
+
+    def get(self, request):
+        import csv  # pylint: disable=import-outside-toplevel
+
+        from .one_ip import EXPORT_COLUMNS  # pylint: disable=import-outside-toplevel
+
+        queryset = annotate_one_ip(models.ArpEntry.objects.restrict(request.user, "view"))
+        params = request.GET.copy()
+        for key in ("page", "per_page", "sort"):
+            params.pop(key, None)
+        queryset = filters.ArpEntryFilterSet(params, queryset).qs.order_by("ip_address", "device__name")
+
+        class _Echo:
+            def write(self, value):
+                return value
+
+        writer = csv.writer(_Echo())
+
+        def rows():
+            yield writer.writerow([label for label, _ in EXPORT_COLUMNS])
+            for row in queryset.iterator(chunk_size=2000):
+                yield writer.writerow([getter(row) for _, getter in EXPORT_COLUMNS])
+
+        response = StreamingHttpResponse(rows(), content_type="text/csv")
+        stamp = timezone.now().strftime("%Y%m%d-%H%M")
+        response["Content-Disposition"] = f'attachment; filename="one-ip-table-{stamp}.csv"'
+        return response
+
+
+class OneIPResolveDNSView(PermissionRequiredMixin, View):
+    """Resolve DNS for one row of the One-IP Table (NetBrain's per-row "Resolve DNS")."""
+
+    permission_required = ["nautobot_network_state.view_arpentry"]
+
+    def post(self, request, pk):
+        from .dnslookup import resolve_ptr, save_names  # pylint: disable=import-outside-toplevel
+        from .jobs import app_settings  # pylint: disable=import-outside-toplevel
+
+        entry = get_object_or_404(models.ArpEntry.objects.restrict(request.user, "view"), pk=pk)
+        cfg = app_settings()
+        name = resolve_ptr(entry.ip_address, cfg["dns_servers"], float(cfg["dns_timeout"]))
+        save_names({entry.ip_address: name})
+        if name:
+            messages.success(request, f"{entry.ip_address} resolves to {name}.")
+        else:
+            messages.warning(request, f"No DNS name found for {entry.ip_address}.")
+        return_url = request.POST.get("return_url") or ""
+        if not url_has_allowed_host_and_scheme(return_url, allowed_hosts={request.get_host()}):
+            return_url = reverse("plugins:nautobot_network_state:arpentry_list")
+        return redirect(return_url)
 
 
 class ConfigIPIndexUIViewSet(_ReadOnlyViewSet):

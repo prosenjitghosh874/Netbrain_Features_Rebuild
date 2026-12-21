@@ -8,7 +8,8 @@ The app ships these features, all **read-only** on devices:
 | Feature | Where in Nautobot | What it does |
 |---|---|---|
 | Collector (feeds F1 later) | Jobs > Network State > **Collect Network State** | Cisco switches and routers: SSH to devices with the same Nornir credentials Golden Config uses, runs `show ip arp` (and per VRF), `show mac address-table`, `show interfaces status`, `show cdp neighbors detail`, `show ip route`, optionally `show running-config` / `show startup-config`. Stores a new snapshot only when a table changes, so 90 days stays small. |
-| One IP Table / MAC tracking (F3) | Apps > Network State > **Host Lookup (One IP Table)** | Search an IP or a MAC in any format (or 4+ hex digits) and get the last switch, port, VLAN and port description it was seen on, then its history. |
+| One-IP Table (F3) | Apps > Network State > **One-IP Table** | The whole table, like NetBrain's: one row per IP with LAN Segment, MAC Address, Vendor, Switch Port, Possible Switch Port, VLAN ID, DNS Name, Gateway, Description, Data Source and Data Retrieved. Search by IP, partial IP, subnet, MAC (any format or 4+ hex digits) or DNS name; "Show Unknown End System Only"; Resolve DNS per row or Resolve All DNS; Export CSV of every matching row. |
+| Host location history (F3) | Apps > Network State > **Host Lookup** | One IP, MAC or DNS name: the last switch, port, VLAN and port description, then its full 90-day history. |
 | IP search across configs (F4) | Apps > Network State > **Config IP Search** | Search an IP or prefix and get every device whose running config mentions it, with the line and its block (for example `interface Vlan20: ip address 10.1.20.1 255.255.255.0`), grouped as Interface, ACL, Static route, NAT, SNMP, AAA, Routing protocol, Services, Other. |
 
 | Site Health Check (NetBrain chatbot replacement) | Apps > Network State > **Site Health Check** | Type "network issue at AZ93" (or a device name, or "check STP on AZ93-CORE"), or pick a site and devices from the lists. Runs the Level 1 and Level 2 checks on every device at the site in parallel, shows alerts first, and gives a text report to paste into Google Chat. |
@@ -71,8 +72,23 @@ removed by *Purge Old State*.
   `show interfaces status` shows it as `trunk`, when CDP sees a switch or router on it, or when it has more than
   `max_macs_per_access_port` MACs (default 50, catches unmanaged switches). Ports with a Cisco AP or phone stay in,
   since the AP is often what people look for.
-* The IP comes from ARP tables on routers and L3 switches, joined by MAC. The device's own interface addresses are
-  left out.
+* The IP comes from ARP tables on routers, L3 switches and firewalls, joined by MAC. The device's own interface
+  addresses are left out.
+
+## One-IP Table columns
+
+| Column | Where it comes from |
+|---|---|
+| LAN Segment | The connected subnet on the gateway that learned the IP (its routing table), else the interface address in its config. |
+| Vendor | The MAC's OUI, from the IEEE registry bundled with `netaddr`. Randomized (locally administered) MACs show none. |
+| Switch Port | Newest access-port location of the MAC, as `switch.port`. |
+| Possible Switch Port | A non-trunk port with more than `max_macs_per_access_port` MACs (default 50): the host is behind it, most likely on an unmanaged switch or hub. |
+| VLAN ID | From the switch port, else from a `VlanNN` gateway interface. |
+| DNS Name | Reverse DNS (PTR). Filled by **Resolve DNS** on a row or the **Resolve DNS Names** job ("Resolve All DNS"). Set `dns_servers` to your internal DNS servers, reachable over the VPN. |
+| Gateway | `device.interface` that holds the ARP entry, e.g. `ZUK120-CORE.Vlan20`. |
+| Unknown End System | The IP is not recorded in Nautobot IPAM (NetBrain meant "not in its End System list"; this is the closest Nautobot equivalent). |
+
+NetBrain's Map, Map VLAN Group, Add to End System and Delete row actions are not included.
 
 ## Where configs come from for Config IP Search
 
@@ -84,17 +100,19 @@ The page shows the config date on every hit.
 ## Install on Nautobot Cloud
 
 1. Build the package (or download it from the pull request / release): `python -m build --sdist` gives
-   `dist/nautobot_network_state-0.2.0.tar.gz`.
+   `dist/nautobot_network_state-0.3.0.tar.gz`.
 2. In the Nautobot Cloud console open the instance, **Apps > Install Apps > Custom > Uploaded Package**, and drop in
    the `.tar.gz`. Module name: `nautobot_network_state`.
 3. In **Configure App** you can leave everything empty to use the defaults, or paste for example:
    ```json
    {"retention_days": 90, "batch_size": 100, "collect_vrf_arp": true, "command_read_timeout": 120,
-    "mac_display_format": "cisco", "max_macs_per_access_port": 50}
+    "mac_display_format": "cisco", "max_macs_per_access_port": 50,
+    "dns_servers": ["10.0.0.53", "10.0.0.54"], "dns_timeout": 2, "dns_workers": 20}
    ```
 4. Choose **Update Now**. Installing builds a new image; if the build fails the instance stays on its current image.
    Do it on a non-production instance first if you have one.
-5. It needs `nautobot-plugin-nornir` (already installed, 3.2.5) and pulls `ntc-templates` and `netutils` from PyPI.
+5. It needs `nautobot-plugin-nornir` (already installed, 3.2.5) and pulls `ntc-templates`, `netutils` and
+   `dnspython` from PyPI.
 
 ## First run (pilot)
 
@@ -115,6 +133,7 @@ The page shows the config date on every hit.
 | Collect Network State | every 4 hours | ARP, MAC, interfaces, CDP, routes. Re-indexes changed configs at the end. |
 | Index Config IPs | daily, after the Golden Config backup | Only re-indexes devices whose backup is newer. |
 | Purge Old State | daily | Keeps 90 days; the newest snapshot per device and table is always kept as a baseline. |
+| Resolve DNS Names | daily | Only IPs without a name, or looked up more than 7 days ago. |
 
 At about 1,414 devices the collector works in batches of `batch_size` devices (default 100) and writes each batch
 to the database before starting the next. Parallel SSH sessions per batch come from the Nornir app's runner setting

@@ -11,7 +11,7 @@ from nautobot.dcim.models import Device, Location
 from nautobot.extras.models import Role
 
 from .collector.indexer import reindex
-from .collector.profiles import DATA_TYPES, DEFAULT_DATA_TYPES, PROFILES, access_port_filter, get_profile
+from .collector.profiles import DATA_TYPES, DEFAULT_DATA_TYPES, PROFILES, classify_ports, get_profile
 from .health.checks import ALERT, CHECKS, LEVEL_CHOICES, checks_for
 from .models import ArpEntry, DeviceCollectionStatus, HealthCheckRun, HostLocation, StateSnapshot
 
@@ -135,14 +135,14 @@ class CollectNetworkState(_ScopeMixin, Job):
                     totals["snapshots"] += int(save_snapshot(device, data_type, value, now))
                 profile = get_profile(device.platform.network_driver) or {}
                 if "mac" in data and profile.get("host_locations", True):
-                    ports = access_port_filter(
+                    ports = classify_ports(
                         data["mac"], data.get("interfaces", []), data.get("cdp", []),
                         cfg["max_macs_per_access_port"],
                     )
                     created, _ = update_host_locations(device, data["mac"], ports, data.get("interfaces", []), now)
                     totals["hosts_new"] += created
                 if "arp" in data:
-                    created, _ = update_arp_entries(device, data["arp"], now)
+                    created, _ = update_arp_entries(device, data["arp"], now, route_rows=data.get("routes"))
                     totals["arp_new"] += created
                 DeviceCollectionStatus.objects.filter(device=device).update(last_success=now, last_error="")
                 totals["ok"] += 1
@@ -293,5 +293,55 @@ class SiteHealthCheck(Job):
         return f"{run.get_absolute_url()} {summary}"
 
 
-jobs = [CollectNetworkState, IndexConfigIPs, PurgeOldState, SiteHealthCheck]
+class ResolveDNSNames(Job):
+    """Reverse-DNS every IP in the One-IP Table (NetBrain's "Resolve All DNS")."""
+
+    locations = MultiObjectVar(model=Location, required=False,
+                               description="Only IPs learned on gateways at these locations (includes children).")
+    only_missing = BooleanVar(default=True, description="Skip IPs that already have a name.")
+    older_than_days = IntegerVar(default=7, min_value=0,
+                                 description="Re-resolve names looked up more than this many days ago. 0 = all.")
+
+    class Meta:
+        name = "Resolve DNS Names"
+        description = "Reverse DNS (PTR) lookups for the One-IP Table's DNS Name column. No device access."
+        has_sensitive_variables = False
+        soft_time_limit = 2 * 60 * 60
+        time_limit = 3 * 60 * 60
+
+    def run(self, *, locations=None, only_missing=True, older_than_days=7):  # pylint: disable=arguments-differ
+        from django.db.models import Q  # pylint: disable=import-outside-toplevel
+
+        from .dnslookup import resolve_many, save_names  # pylint: disable=import-outside-toplevel
+
+        cfg = app_settings()
+        queryset = ArpEntry.objects.all()
+        if locations:
+            location_ids = set()
+            for location in locations:
+                location_ids.update(location.descendants(include_self=True).values_list("pk", flat=True))
+            queryset = queryset.filter(device__location__in=location_ids)
+        stale = Q(dns_resolved_at__isnull=True)
+        if older_than_days:
+            stale |= Q(dns_resolved_at__lt=timezone.now() - timedelta(days=older_than_days))
+        else:
+            stale = Q()
+        if only_missing:
+            queryset = queryset.filter(Q(dns_name="") & stale)
+        else:
+            queryset = queryset.filter(stale)
+        ips = sorted(set(queryset.values_list("ip_address", flat=True)))
+        self.logger.info("Resolving %d IPs with %s.", len(ips),
+                         ", ".join(cfg["dns_servers"]) if cfg["dns_servers"] else "the system resolvers")
+        named = 0
+        for start in range(0, len(ips), 2000):
+            chunk = ips[start : start + 2000]
+            names = resolve_many(chunk, cfg["dns_servers"], float(cfg["dns_timeout"]), int(cfg["dns_workers"]))
+            named += save_names(names)
+        summary = f"{len(ips)} IPs looked up, {named} have a DNS name."
+        self.logger.info(summary)
+        return summary
+
+
+jobs = [CollectNetworkState, IndexConfigIPs, PurgeOldState, SiteHealthCheck, ResolveDNSNames]
 register_jobs(*jobs)

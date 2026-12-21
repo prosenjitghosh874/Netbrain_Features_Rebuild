@@ -3,6 +3,8 @@
 Everything here is pure Python (no Django), so parsing can be unit tested with captured device output.
 """
 
+import ipaddress
+
 from ntc_templates.parse import parse_output
 
 from ..utils import looks_like_port, normalize_interface, normalize_mac
@@ -221,24 +223,43 @@ def is_network_neighbor(capabilities):
     return "switch" in caps or "router" in caps
 
 
-def access_port_filter(mac_rows, interface_rows, cdp_rows, max_macs_per_port=0):
-    """Return the set of ports where a host's MAC counts as the host's location.
+def classify_ports(mac_rows, interface_rows, cdp_rows, max_macs_per_port=0):
+    """Return {port: "access" | "possible"} for ports whose MACs say where hosts are.
 
-    A port is excluded when it is a trunk (VLAN column "trunk" in show interfaces status), when CDP sees a
-    switch or router on it, or when it has more than max_macs_per_port MACs (unmanaged switch). AP ports stay in.
+    Left out entirely: trunks (VLAN column "trunk" in show interfaces status) and ports where CDP sees a switch or
+    router. AP and phone ports stay in. A port with more than max_macs_per_port MACs is "possible": it is not a
+    trunk or a known uplink, so the host is somewhere behind it, most likely on an unmanaged switch or hub.
     """
     trunk_ports = {row["port"] for row in interface_rows if row["vlan"].lower() == "trunk"}
     uplinks = {row["local_port"] for row in cdp_rows if is_network_neighbor(row["capabilities"])}
     counts = {}
     for row in mac_rows:
         counts[row["port"]] = counts.get(row["port"], 0) + 1
-    ports = set()
+    kinds = {}
     for port, count in counts.items():
-        if not looks_like_port(port):
+        if not looks_like_port(port) or port in trunk_ports or port in uplinks:
             continue
-        if port in trunk_ports or port in uplinks:
+        kinds[port] = "possible" if max_macs_per_port and count > max_macs_per_port else "access"
+    return kinds
+
+
+def access_port_filter(mac_rows, interface_rows, cdp_rows, max_macs_per_port=0):
+    """The set of ports where a host's MAC counts as the host's location (see classify_ports)."""
+    kinds = classify_ports(mac_rows, interface_rows, cdp_rows, max_macs_per_port)
+    return {port for port, kind in kinds.items() if kind == "access"}
+
+
+def connected_networks(route_rows):
+    """[(ip_network, interface)] for connected subnets in a parsed routing table (IOS "C", PAN-OS "A C")."""
+    networks = []
+    for row in route_rows or []:
+        flags = set(str(row.get("protocol", "")).split())
+        if "C" not in flags and row.get("protocol") != "C":
             continue
-        if max_macs_per_port and count > max_macs_per_port:
+        try:
+            network = ipaddress.ip_network(row["prefix"], strict=False)
+        except (KeyError, ValueError):
             continue
-        ports.add(port)
-    return ports
+        if network.prefixlen < network.max_prefixlen:
+            networks.append((network, row.get("nexthop_if", "")))
+    return networks

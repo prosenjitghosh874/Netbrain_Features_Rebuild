@@ -55,12 +55,20 @@ class HostLocation(BaseModel):
         "dcim.Interface", on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
     )
     port_description = models.CharField(max_length=255, blank=True)
+    kind = models.CharField(
+        max_length=10,
+        choices=[("access", "Access port"), ("possible", "Possible port")],
+        default="access",
+        help_text="Possible: the port has too many MACs to be a single host (likely an unmanaged switch or hub), "
+        "so the host is somewhere behind it.",
+    )
     first_seen = models.DateTimeField()
     last_seen = models.DateTimeField(db_index=True)
 
     class Meta:
         ordering = ["-last_seen"]
         unique_together = [["device", "mac", "vlan", "interface_name"]]
+        indexes = [models.Index(fields=["mac", "kind", "-last_seen"])]
         verbose_name = "host location"
 
     def __str__(self):
@@ -84,17 +92,31 @@ class ArpEntry(BaseModel):
     device = models.ForeignKey("dcim.Device", on_delete=models.CASCADE, related_name="network_state_arp")
     interface_name = models.CharField(max_length=100, blank=True)
     vrf = models.CharField(max_length=100, blank=True)
+    lan_segment = models.CharField(
+        max_length=49, blank=True, help_text="Subnet of the gateway interface the IP was learned on."
+    )
+    vendor = models.CharField(max_length=100, blank=True, help_text="From the MAC's OUI (IEEE registry).")
+    dns_name = models.CharField(max_length=255, blank=True, db_index=True)
+    dns_resolved_at = models.DateTimeField(null=True, blank=True)
+    in_nautobot = models.BooleanField(
+        default=False, help_text="The IP exists in Nautobot IPAM. Unknown end systems are the ones where it does not."
+    )
     first_seen = models.DateTimeField()
     last_seen = models.DateTimeField(db_index=True)
 
     class Meta:
         ordering = ["-last_seen"]
         unique_together = [["device", "ip_address", "mac", "vrf"]]
-        verbose_name = "ARP entry"
-        verbose_name_plural = "ARP entries"
+        verbose_name = "One-IP Table entry"
+        verbose_name_plural = "One-IP Table"
 
     def __str__(self):
         return f"{self.ip_address} -> {self.mac_display}"
+
+    @property
+    def gateway(self):
+        """NetBrain-style gateway label, e.g. ZUK120-CORE.Vlan20."""
+        return f"{self.device.name}.{self.interface_name}" if self.interface_name else str(self.device)
 
     @property
     def mac_display(self):

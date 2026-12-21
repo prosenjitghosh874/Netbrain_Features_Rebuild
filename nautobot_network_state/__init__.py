@@ -36,12 +36,17 @@ class NetworkStateConfig(NautobotAppConfig):
         "command_read_timeout": 120,
         # Display format for MAC addresses in the UI: "cisco" (aabb.ccdd.eeff), "colon" or "dash".
         "mac_display_format": "cisco",
-        # If a port has more MACs than this it is treated as an uplink even without a CDP neighbor
-        # (catches unmanaged switches and hubs). 0 disables the check.
+        # If a port has more MACs than this, its MACs are shown as a "Possible Switch Port" instead of the
+        # host's switch port (likely an unmanaged switch or hub behind it). 0 disables the check.
         "max_macs_per_access_port": 50,
         # Site Health Check thresholds. Any key of health/checks.py DEFAULT_THRESHOLDS can be set here, for
         # example {"cpu_alert_pct": 85, "ping_target": "1.1.1.1", "counter_sample_seconds": 30}.
         "health_check": {},
+        # Reverse DNS for the One-IP Table. Empty list: the resolvers Nautobot itself uses. Internal names usually
+        # need your own DNS servers here, reachable over the VPN, e.g. ["10.9.9.53", "10.9.9.54"].
+        "dns_servers": [],
+        "dns_timeout": 2,
+        "dns_workers": 20,
     }
 
 

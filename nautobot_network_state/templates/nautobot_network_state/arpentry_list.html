@@ -1,0 +1,21 @@
+{% extends "generic/object_list.html" %}
+
+{% block buttons %}
+    <form method="get" class="d-flex align-items-center gap-8 me-auto">
+        <input type="text" name="q" class="form-control" style="min-width: 320px" value="{{ search_q }}"
+               placeholder="Search by IP / MAC / LAN / DNS Name...">
+        <div class="form-check text-nowrap">
+            <input class="form-check-input" type="checkbox" name="unknown_only" value="true" id="unknown_only"
+                   {% if unknown_only %}checked{% endif %} onchange="this.form.submit()">
+            <label class="form-check-label" for="unknown_only"
+                   title="IPs that are not recorded in Nautobot IPAM">Show Unknown End System Only</label>
+        </div>
+        <button type="submit" class="btn btn-secondary">Search</button>
+    </form>
+    <a class="btn btn-outline-secondary" href="{% url 'plugins:nautobot_network_state:one_ip_export' %}?{{ request.GET.urlencode }}"
+       title="All matching rows as CSV">Export CSV</a>
+    {% if resolve_all_job %}
+        <a class="btn btn-outline-primary" href="{% url 'extras:job_run' pk=resolve_all_job.pk %}"
+           title="Runs the Resolve DNS Names job">Resolve All DNS</a>
+    {% endif %}
+{% endblock buttons %}

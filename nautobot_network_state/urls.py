@@ -1,6 +1,7 @@
 """UI URLs."""
 
 from django.urls import path
+from django.views.generic import RedirectView
 from nautobot.apps.urls import NautobotUIViewSetRouter
 
 from . import views
@@ -14,6 +15,10 @@ router.register("state-snapshots", views.StateSnapshotUIViewSet)
 router.register("collection-status", views.DeviceCollectionStatusUIViewSet)
 
 urlpatterns = [
+    path("one-ip-table/", RedirectView.as_view(pattern_name="plugins:nautobot_network_state:arpentry_list",
+                                                query_string=True), name="one_ip_table"),
+    path("one-ip-table/export/", views.OneIPExportView.as_view(), name="one_ip_export"),
+    path("one-ip-table/<uuid:pk>/resolve-dns/", views.OneIPResolveDNSView.as_view(), name="one_ip_resolve_dns"),
     path("host-lookup/", views.HostLookupView.as_view(), name="host_lookup"),
     path("config-ip-search/", views.ConfigIPSearchView.as_view(), name="config_ip_search"),
     path("health-check/", views.HealthCheckView.as_view(), name="health_check"),

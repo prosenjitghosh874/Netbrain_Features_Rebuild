@@ -1,5 +1,6 @@
 """Small pure helpers for MAC, IP and interface handling. No Django imports, so they are cheap to unit test."""
 
+import functools
 import ipaddress
 import re
 
@@ -96,3 +97,24 @@ def parse_ip_query(value):
         return ipaddress.ip_address(value)
     except ValueError:
         return None
+
+
+@functools.lru_cache(maxsize=65536)
+def _oui_vendor(oui):
+    from netaddr import EUI  # pylint: disable=import-outside-toplevel
+    from netaddr.core import NotRegisteredError  # pylint: disable=import-outside-toplevel
+
+    try:
+        return EUI(oui + "000000").oui.registration().org
+    except (NotRegisteredError, ValueError, IndexError, KeyError):
+        return ""
+
+
+def mac_vendor(mac):
+    """Vendor name for a MAC from the IEEE OUI registry bundled with netaddr ("" if unknown or locally assigned)."""
+    mac = normalize_mac(mac)
+    if not mac:
+        return ""
+    if int(mac[1], 16) & 0x2:  # locally administered (randomized phone/laptop MACs, VRRP, etc.)
+        return ""
+    return _oui_vendor(mac[:6])

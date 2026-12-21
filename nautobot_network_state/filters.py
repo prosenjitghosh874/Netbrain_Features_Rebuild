@@ -5,6 +5,7 @@ from nautobot.apps.filters import BaseFilterSet, NaturalKeyOrPKMultipleChoiceFil
 from nautobot.dcim.models import Device, Location
 
 from .models import ArpEntry, ConfigIPIndex, DeviceCollectionStatus, HostLocation, StateSnapshot
+from .one_ip import search_one_ip
 from .utils import mac_fragment
 
 
@@ -39,12 +40,29 @@ class HostLocationFilterSet(_DeviceFilterMixin, BaseFilterSet):
 
 
 class ArpEntryFilterSet(_DeviceFilterMixin, BaseFilterSet):
-    q = SearchFilter(filter_predicates={"ip_address": "exact", "mac": "icontains", "device__name": "icontains"})
+    """Filters for the One-IP Table (ARP entries)."""
+
+    q = django_filters.CharFilter(method="search", label="Search by IP / MAC / LAN / DNS name")
     mac = MACFilter()
+    unknown_only = django_filters.BooleanFilter(
+        method="filter_unknown", label="Show unknown end systems only (IP not in Nautobot IPAM)"
+    )
+    has_dns_name = django_filters.BooleanFilter(method="filter_has_dns", label="Has a DNS name")
+    vendor = django_filters.CharFilter(lookup_expr="icontains")
+    dns_name = django_filters.CharFilter(lookup_expr="icontains")
 
     class Meta:
         model = ArpEntry
-        fields = ["id", "ip_address", "vrf", "interface_name", "first_seen", "last_seen"]
+        fields = ["id", "ip_address", "vrf", "interface_name", "lan_segment", "first_seen", "last_seen"]
+
+    def search(self, queryset, name, value):  # pylint: disable=unused-argument
+        return search_one_ip(queryset, value)
+
+    def filter_unknown(self, queryset, name, value):  # pylint: disable=unused-argument
+        return queryset.filter(in_nautobot=False) if value else queryset
+
+    def filter_has_dns(self, queryset, name, value):  # pylint: disable=unused-argument
+        return queryset.exclude(dns_name="") if value else queryset.filter(dns_name="")
 
 
 class ConfigIPIndexFilterSet(_DeviceFilterMixin, BaseFilterSet):
