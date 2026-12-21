@@ -22,7 +22,7 @@ from .api import serializers
 from .collector.indexer import golden_config_installed
 from .config_index import CATEGORY_LABELS
 from . import forms
-from .forms import HealthCheckForm
+from .forms import HealthCheckForm, TopologyMapForm
 from .health.checks import CHECKS, STATUS_ORDER, checks_for
 from .health.intent import parse_request
 from .health.report import text_report
@@ -340,3 +340,77 @@ class HealthCheckRunView(PermissionRequiredMixin, View):
             "devices": list(run.devices.all()),
         }
         return render(request, "nautobot_network_state/health_check_run.html", context)
+
+
+class TopologyMapView(PermissionRequiredMixin, View):
+    """Topology map of a site or around a device, drawn from Nautobot cables and collected CDP / LLDP tables."""
+
+    permission_required = ["dcim.view_device", "nautobot_network_state.view_statesnapshot"]
+    template_name = "nautobot_network_state/topology_map.html"
+
+    def get(self, request):
+        from .topology.data import MAX_DEVICES, build_map, expand_by_hops  # pylint: disable=import-outside-toplevel
+        from .topology.graph import LINK_STATES, STATE_LABELS  # pylint: disable=import-outside-toplevel
+
+        form = TopologyMapForm(request.GET or None)
+        legend = [(state, STATE_LABELS[state], text) for state, text in LINK_STATES.items()
+                  if state != "gone" or request.GET.get("compare_to")]
+        context = {"title": "Topology Map", "form": form, "graph": None, "error": "", "legend": legend,
+                   "max_devices": MAX_DEVICES}
+        if not request.GET or not form.is_valid():
+            return render(request, self.template_name, context)
+        data = form.cleaned_data
+        location, device = data.get("location"), data.get("device")
+        devices = Device.objects.restrict(request.user, "view")
+        if location:
+            location_ids = location.descendants(include_self=True).values_list("pk", flat=True)
+            scope = set(devices.filter(location__in=location_ids).values_list("pk", flat=True))
+            label = f"Site {location}"
+        elif device:
+            if not devices.filter(pk=device.pk).exists():
+                context["error"] = "You do not have permission to view that device."
+                return render(request, self.template_name, context)
+            hops = data.get("hops") or 1
+            scope = expand_by_hops(request.user, {device.pk}, hops, as_of=data.get("as_of"))
+            label = f"{device} and neighbors within {hops} hop{'s' if hops > 1 else ''}"
+        else:
+            context["error"] = "Pick a site or a device."
+            return render(request, self.template_name, context)
+        if not scope:
+            context["error"] = f"No devices found for {label.lower()}."
+            return render(request, self.template_name, context)
+        if len(scope) > MAX_DEVICES:
+            context["error"] = (f"{label} has {len(scope)} devices; a map shows at most {MAX_DEVICES}. "
+                                f"Pick a smaller location or start from a device.")
+            return render(request, self.template_name, context)
+        graph = build_map(request.user, scope, as_of=data.get("as_of"), compare_to=data.get("compare_to"),
+                          include_endpoints=data.get("endpoints", False), highlight=device.pk if device else None)
+        params = request.GET.copy()
+        context.update({
+            "graph": graph,
+            "scope_label": label,
+            "as_of": data.get("as_of"),
+            "compare_to": data.get("compare_to"),
+            "map_key": params.urlencode(),
+            "link_rows": _link_rows(graph),
+            "node_count": len(graph["nodes"]),
+        })
+        return render(request, self.template_name, context)
+
+
+def _link_rows(graph):
+    """Links as table rows for the page and CSV, worst state first."""
+    from .topology.graph import STATE_LABELS  # pylint: disable=import-outside-toplevel
+
+    names = {node["id"]: node for node in graph["nodes"]}
+    order = {"mismatch": 0, "down": 1, "not_seen": 2, "gone": 3, "seen": 4, "documented": 5, "verified": 6}
+    rows = []
+    for link in graph["links"]:
+        rows.append({
+            "a": names[link["a"]], "a_port": link["a_port"], "b": names[link["b"]], "b_port": link["b_port"],
+            "state": link["state"], "state_label": STATE_LABELS.get(link["state"], link["state"]), "sources": link["sources"], "seen_from": link["seen_from"],
+            "notes": link["notes"], "changed": link.get("changed", ""), "cable": link.get("cable"),
+            "matched_by": link.get("matched_by", []),
+        })
+    rows.sort(key=lambda r: (order.get(r["state"], 9), r["a"]["name"].lower(), r["a_port"]))
+    return rows

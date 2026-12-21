@@ -11,7 +11,7 @@ The app ships these features, all **read-only** on devices:
 | One-IP Table (F3) | Apps > Network State > **One-IP Table** | The whole table, like NetBrain's: one row per IP with LAN Segment, MAC Address, Vendor, Switch Port, Possible Switch Port, VLAN ID, DNS Name, Gateway, Description, Data Source and Data Retrieved. Search by IP, partial IP, subnet, MAC (any format or 4+ hex digits) or DNS name; "Show Unknown End System Only"; Resolve DNS per row or Resolve All DNS; Export CSV of every matching row. |
 | Host location history (F3) | Apps > Network State > **Host Lookup** | One IP, MAC or DNS name: the last switch, port, VLAN and port description, then its full 90-day history. |
 | IP search across configs (F4) | Apps > Network State > **Config IP Search** | Search an IP or prefix and get every device whose running config mentions it, with the line and its block (for example `interface Vlan20: ip address 10.1.20.1 255.255.255.0`), grouped as Interface, ACL, Static route, NAT, SNMP, AAA, Routing protocol, Services, Other. |
-
+| Topology Map (NetBrain maps replacement) | Apps > Network State > **Topology Map**, or the **Topology map** button on a Location or Device page | Draws a site (with its child locations), or a device and its neighbors 1 to 3 hops out, from Nautobot cables plus the CDP and LLDP tables the collector stores. Every link is checked against both sources and coloured by how sure it is. Past dates, "what changed since", SVG, PNG and CSV export. |
 | Site Health Check (NetBrain chatbot replacement) | Apps > Network State > **Site Health Check** | Type "network issue at AZ93" (or a device name, or "check STP on AZ93-CORE"), or pick a site and devices from the lists. Runs the Level 1 and Level 2 checks on every device at the site in parallel, shows alerts first, and gives a text report to paste into Google Chat. |
 
 Also included: a **Network State** tab on each Device page (collection status, latest tables, hosts on its access
@@ -22,6 +22,12 @@ devices whose platform network driver is `paloalto_panos`, so IPs behind firewal
 firewall and interface that saw them. Firewall MAC tables are not used for host locations, and Panorama is skipped.
 Firewalls on the Advanced Routing Engine answer `show routing route` with an error, so only their ARP is stored.
 Prisma Access (cloud) has no SSH or ARP API and is not collected.
+
+**LLDP (from 0.4.0):** the collector also runs `show lldp neighbors detail` (IOS, IOS-XE, NX-OS) and
+`show lldp neighbors all` (PAN-OS), so the map sees non-Cisco neighbors and firewalls that run LLDP. A device with
+LLDP switched off is skipped for LLDP only, and output the parser cannot read never fails the rest of the
+device's collection. LLDP uplinks also count as uplinks for host locations, like CDP ones. If you scheduled
+*Collect Network State* with data types ticked explicitly, edit the schedule and tick *LLDP neighbors*.
 
 Not in Release 1: State Diff pages (Release 2), port bounce and SNMP write (deferred). Config diffing is covered
 by Rasul's custom jobs and is not part of this app.
@@ -66,6 +72,44 @@ Permissions: `view_healthcheckrun` to see the page and results, `add_healthcheck
 Check* job must be enabled once under Jobs (like the other jobs). Results are kept for the retention window and
 removed by *Purge Old State*.
 
+## Topology Map
+
+Pick a site (all its devices, child locations included), or a device and 1 to 3 hops around it. Optionally a past
+date (**As of**) and a date to **Compare with**. Up to 400 devices per map.
+
+**Where links come from, and how each one is checked.** Two independent sources are merged per port:
+Nautobot cables (traced end to end through patch panels and circuits) and the newest CDP and LLDP tables the
+collector stored for each device. A neighbor name is matched to a Nautobot device by full name, then by short name
+without the domain (only when exactly one device has it), then by the serial in NX-OS style names
+(`N9K(FOX123)`), then by management IP. Neighbors that match nothing are drawn dashed as "not in Nautobot".
+
+| Colour | State | Meaning |
+|---|---|---|
+| Green | verified | Both ends report each other over CDP/LLDP, or one end does and a Nautobot cable agrees. |
+| Blue | seen one side | One end reports it; the other end was not collected or does not run CDP/LLDP on that port. |
+| Red | mismatch | The Nautobot cable on a port goes to a different device or port than CDP/LLDP reports. Fix the cable record or the patching. |
+| Orange dashed | not seen | Cabled in Nautobot between two devices that were both collected, and neither reports it. |
+| Red dotted | down | Cabled in Nautobot, and the device reports the port as notconnect, disabled or err-disabled. |
+| Grey dashed | cable only | Only a Nautobot cable, and the far end has no CDP/LLDP data (circuits, devices never collected). |
+
+A port cabled to a circuit whose CDP/LLDP neighbor is the provider's router is drawn device, circuit, provider
+router, not as a mismatch. Devices with no CDP/LLDP data get a red dot, devices whose data is older than
+`topology_stale_hours` (default 72) an amber dot, and the page lists both above the map. Devices with no links and
+no platform (patch panels, PDUs) are left off. APs, phones and hosts are hidden unless you tick *Show APs, phones
+and hosts*; then they hang under their switch.
+
+**Layout.** WAN circuits and outside neighbors on top, then routers, firewalls, core, distribution, access and end
+devices, using the device role, then the name (`-RTR-`, `-FW-`, `-CORE-`, `-DIST-`, `-ACCESS-`...), then the model.
+Wide rows wrap. Drag devices to tidy up: positions are kept in your browser for that map, and *Reset layout* forgets
+them. The links table under the map lists every link, problems first.
+
+**Past dates and changes.** *As of* draws CDP/LLDP as stored at that time (90 days by default); Nautobot keeps no
+cable history, so cables are not drawn for past dates. *Compare with* marks links that appeared (NEW) or disappeared
+(dotted grey) since that date. A link is only marked when the devices that report it had neighbor data on both
+dates, so a device that was not collected back then does not make everything look new.
+
+Nothing on this page touches the devices. It needs `dcim.view_device` and `view_statesnapshot`.
+
 ## How it decides where a host is
 
 * The location comes from MAC tables on **access ports only**. A port is treated as an uplink, and ignored, when
@@ -100,14 +144,14 @@ The page shows the config date on every hit.
 ## Install on Nautobot Cloud
 
 1. Build the package (or download it from the pull request / release): `python -m build --sdist` gives
-   `dist/nautobot_network_state-0.3.0.tar.gz`.
+   `dist/nautobot_network_state-0.4.0.tar.gz`.
 2. In the Nautobot Cloud console open the instance, **Apps > Install Apps > Custom > Uploaded Package**, and drop in
    the `.tar.gz`. Module name: `nautobot_network_state`.
 3. In **Configure App** you can leave everything empty to use the defaults, or paste for example:
    ```json
    {"retention_days": 90, "batch_size": 100, "collect_vrf_arp": true, "command_read_timeout": 120,
     "mac_display_format": "cisco", "max_macs_per_access_port": 50,
-    "dns_servers": ["10.0.0.53", "10.0.0.54"], "dns_timeout": 2, "dns_workers": 20}
+    "dns_servers": ["10.0.0.53", "10.0.0.54"], "dns_timeout": 2, "dns_workers": 20, "topology_stale_hours": 72}
    ```
 4. Choose **Update Now**. Installing builds a new image; if the build fails the instance stays on its current image.
    Do it on a non-production instance first if you have one.
@@ -130,7 +174,7 @@ The page shows the config date on every hit.
 
 | Job | Schedule | Notes |
 |---|---|---|
-| Collect Network State | every 4 hours | ARP, MAC, interfaces, CDP, routes. Re-indexes changed configs at the end. |
+| Collect Network State | every 4 hours | ARP, MAC, interfaces, CDP, LLDP, routes. Re-indexes changed configs at the end. |
 | Index Config IPs | daily, after the Golden Config backup | Only re-indexes devices whose backup is newer. |
 | Purge Old State | daily | Keeps 90 days; the newest snapshot per device and table is always kept as a baseline. |
 | Resolve DNS Names | daily | Only IPs without a name, or looked up more than 7 days ago. |
@@ -142,7 +186,8 @@ to the database before starting the next. Parallel SSH sessions per batch come f
 ## Permissions
 
 Read-only pages use the normal view permissions on the app's models: `view_hostlocation` and `view_arpentry` for
-Host Lookup, `view_configipindex` for Config IP Search. Running the jobs needs the usual Job run permission.
+Host Lookup, `view_configipindex` for Config IP Search, `view_statesnapshot` (plus `dcim.view_device`) for the
+Topology Map. Running the jobs needs the usual Job run permission.
 
 ## REST API
 
@@ -155,6 +200,7 @@ Host Lookup, `view_configipindex` for Config IP Search. Running the jobs needs t
 ```bash
 python -m venv venv && . venv/bin/activate
 pip install "nautobot==3.2.9" "nautobot-golden-config==3.0.8" "nautobot-plugin-nornir==3.2.5" -e .
+# The suite also passes on Nautobot 3.3.0 (nautobot-plugin-nornir 3.4.0, golden-config 3.1.0).
 export NAUTOBOT_CONFIG=$PWD/development/nautobot_config.py   # needs local PostgreSQL and Redis
 nautobot-server migrate
 nautobot-server test nautobot_network_state

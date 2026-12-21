@@ -18,8 +18,9 @@ class NetworkStateConfig(NautobotAppConfig):
     version = __version__
     author = "Network Engineering"
     description = (
-        "Collects ARP, MAC, interface, CDP and routing state from devices, keeps 90 days of changes, "
-        "adds the One IP Table (IP/MAC host lookup), IP search across running configs, and the Site Health Check."
+        "Collects ARP, MAC, interface, CDP, LLDP and routing state from devices, keeps 90 days of changes, "
+        "adds the One IP Table (IP/MAC host lookup), IP search across running configs, the Site Health Check and "
+        "topology maps."
     )
     base_url = "network-state"
     required_settings = []
@@ -47,6 +48,8 @@ class NetworkStateConfig(NautobotAppConfig):
         "dns_servers": [],
         "dns_timeout": 2,
         "dns_workers": 20,
+        # Topology Map: a device's CDP/LLDP data older than this is flagged as stale on the map.
+        "topology_stale_hours": 72,
     }
 
 

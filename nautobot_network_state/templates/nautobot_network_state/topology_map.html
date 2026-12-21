@@ -1,0 +1,568 @@
+{% extends "base.html" %}
+{% load helpers %}
+{% load form_helpers %}
+
+{% block title %}Topology Map{% endblock title %}
+
+{% block extra_styles %}
+{{ block.super }}
+<style>
+#topo-wrap { position: relative; height: 72vh; min-height: 480px; border: 1px solid var(--bs-border-color, #dee2e6);
+             border-radius: .375rem; overflow: hidden; background: #fbfcfd; }
+#topo-wrap.topo-full { position: fixed; inset: 0; height: 100vh; z-index: 2000; border-radius: 0; }
+#topo-svg { width: 100%; height: 100%; cursor: grab; user-select: none; touch-action: none; }
+#topo-svg.panning { cursor: grabbing; }
+#topo-svg .node { cursor: pointer; }
+#topo-svg .link-hit { cursor: pointer; }
+#topo-panel { position: absolute; top: 10px; right: 10px; width: 340px; max-height: calc(100% - 20px); overflow: auto;
+              background: #fff; border: 1px solid #ccd; border-radius: .375rem; box-shadow: 0 2px 8px rgba(0,0,0,.12);
+              font-size: .85rem; display: none; }
+#topo-panel table td, #topo-panel table th { padding: 2px 6px; vertical-align: top; }
+#topo-legend { font-size: .75rem; }
+#topo-legend svg { vertical-align: middle; }
+.topo-badge { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; }
+</style>
+{% endblock extra_styles %}
+
+{% block content %}
+<div class="card mb-3">
+    <div class="card-header d-flex align-items-center"><strong>Draw a map</strong>
+        {% if graph %}<button class="btn btn-sm btn-outline-secondary ms-auto" type="button" data-bs-toggle="collapse"
+                data-bs-target="#topo-form" aria-expanded="false">Change</button>{% endif %}</div>
+    <div id="topo-form" class="collapse {% if not graph %}show{% endif %}">
+    <div class="card-body">
+        <form method="get">
+            {% if form.non_field_errors %}<div class="alert alert-danger">{{ form.non_field_errors|join:" " }}</div>{% endif %}
+            <div class="row">
+                <div class="col-lg-6">
+                    {% render_field form.location %}
+                    {% render_field form.device %}
+                    {% render_field form.hops %}
+                </div>
+                <div class="col-lg-6">
+                    {% render_field form.as_of %}
+                    {% render_field form.compare_to %}
+                    {% render_field form.endpoints %}
+                </div>
+            </div>
+            <button type="submit" class="btn btn-primary">Draw map</button>
+            <span class="text-muted small ms-2">Links come from Nautobot cables and from the CDP and LLDP tables that
+                <em>Collect Network State</em> stores. Nothing is sent to the devices.</span>
+        </form>
+    </div>
+    </div>
+</div>
+
+{% if error %}<div class="alert alert-warning">{{ error }}</div>{% endif %}
+
+{% if graph %}
+<div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+    <h5 class="mb-0 me-2">{{ scope_label }}</h5>
+    <span class="text-muted">{% if as_of %}as of {{ as_of|date:"Y-m-d H:i" }}{% else %}now{% endif %}{% if compare_to %}, compared with {{ compare_to|date:"Y-m-d H:i" }}{% endif %}
+        &middot; {{ node_count }} devices, {{ graph.links|length }} links</span>
+    {% if graph.stats.verified %}<span class="badge" style="background:#2e7d32">{{ graph.stats.verified }} verified</span>{% endif %}
+    {% if graph.stats.seen %}<span class="badge" style="background:#1565c0">{{ graph.stats.seen }} seen one side</span>{% endif %}
+    {% if graph.stats.documented %}<span class="badge" style="background:#8a8a8a">{{ graph.stats.documented }} cable only</span>{% endif %}
+    {% if graph.stats.not_seen %}<span class="badge" style="background:#ef6c00">{{ graph.stats.not_seen }} not seen</span>{% endif %}
+    {% if graph.stats.down %}<span class="badge" style="background:#b71c1c">{{ graph.stats.down }} down</span>{% endif %}
+    {% if graph.stats.mismatch %}<span class="badge" style="background:#d32f2f">{{ graph.stats.mismatch }} mismatch</span>{% endif %}
+    {% if compare_to %}<span class="badge bg-success">{{ graph.stats.new|default:0 }} new</span>
+        <span class="badge bg-secondary">{{ graph.stats.gone|default:0 }} gone</span>{% endif %}
+</div>
+
+{% for warning in graph.warnings %}<div class="alert alert-warning py-1 px-2 mb-2 small">{{ warning }}</div>{% endfor %}
+{% if graph.stats.hidden %}<div class="text-muted small mb-2">Hidden:
+    {% for kind, count in graph.stats.hidden.items %}{{ count }} {{ kind }}{{ count|pluralize }}{% if not forloop.last %}, {% endif %}{% endfor %}.
+    Tick <em>Show APs, phones and hosts</em> to draw them.</div>{% endif %}
+
+<div class="btn-toolbar gap-2 mb-2" role="toolbar">
+    <input type="search" id="topo-search" class="form-control form-control-sm" style="max-width:220px" placeholder="Find a device" list="topo-names">
+    <datalist id="topo-names"></datalist>
+    <div class="btn-group btn-group-sm">
+        <button type="button" class="btn btn-outline-secondary" id="topo-fit">Fit</button>
+        <button type="button" class="btn btn-outline-secondary" id="topo-zoom-in">+</button>
+        <button type="button" class="btn btn-outline-secondary" id="topo-zoom-out">&minus;</button>
+        <button type="button" class="btn btn-outline-secondary" id="topo-full">Full screen</button>
+    </div>
+    <div class="btn-group btn-group-sm">
+        <button type="button" class="btn btn-outline-secondary active" id="topo-ports" aria-pressed="true">Port labels</button>
+        <button type="button" class="btn btn-outline-secondary" id="topo-reset" title="Forget the positions you dragged nodes to">Reset layout</button>
+    </div>
+    <div class="btn-group btn-group-sm">
+        <button type="button" class="btn btn-outline-primary" id="topo-svg-dl">Download SVG</button>
+        <button type="button" class="btn btn-outline-primary" id="topo-png-dl">PNG</button>
+        <button type="button" class="btn btn-outline-primary" id="topo-csv-dl">Links CSV</button>
+    </div>
+</div>
+
+<div id="topo-wrap">
+    <svg id="topo-svg" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Topology map"></svg>
+    <div id="topo-panel"></div>
+</div>
+    <div id="topo-legend" class="d-flex flex-wrap gap-3 mt-1">
+        <strong>Links:</strong>
+        {% for state, label, text in legend %}<div title="{{ text }}"><svg width="34" height="10"><line x1="2" y1="5" x2="32" y2="5" data-state="{{ state }}"></line></svg> {{ label }}</div>{% endfor %}
+        <div><span class="topo-badge" style="background:#f9a825"></span>neighbor data stale
+            <span class="topo-badge ms-2" style="background:#c62828"></span>no CDP/LLDP data
+            <span class="ms-2" style="border:1px dashed #777;padding:0 4px">dashed</span> outside the site or not in Nautobot</div>
+    </div>
+<p class="text-muted small mt-1">Drag the background to move, scroll to zoom, drag a device to rearrange (positions are kept in this browser). Click a device or link for details.</p>
+
+<div class="card mt-3">
+    <div class="card-header"><strong>Links</strong> <span class="text-muted small">(problems first)</span></div>
+    <div class="card-body p-0" style="max-height:480px;overflow:auto">
+        <table class="table table-sm table-hover mb-0">
+            <thead><tr><th>Device</th><th>Port</th><th>Neighbor</th><th>Port</th><th>State</th><th>From</th><th>Notes</th></tr></thead>
+            <tbody>
+            {% for row in link_rows %}
+                <tr>
+                    <td>{% if row.a.url %}<a href="{{ row.a.url }}">{{ row.a.name }}</a>{% else %}{{ row.a.name }}{% endif %}</td>
+                    <td>{{ row.a_port|placeholder }}</td>
+                    <td>{% if row.b.url %}<a href="{{ row.b.url }}">{{ row.b.name }}</a>{% else %}{{ row.b.name }}{% endif %}
+                        {% if not row.b.in_scope and row.b.location %}<span class="text-muted small">({{ row.b.location }})</span>{% endif %}</td>
+                    <td>{{ row.b_port|placeholder }}</td>
+                    <td><span class="topo-badge" data-state-bg="{{ row.state }}"></span>{{ row.state_label }}{% if row.changed %} <span class="badge {% if row.changed == 'new' %}bg-success{% else %}bg-secondary{% endif %}">{{ row.changed }}</span>{% endif %}</td>
+                    <td class="small">{% if "cable" in row.sources %}{% if row.cable.url %}<a href="{{ row.cable.url }}">cable</a>{% else %}cable{% endif %} {% endif %}{% for who in row.seen_from %}{% if forloop.first %}CDP/LLDP from {% endif %}{{ who }}{% if not forloop.last %}, {% endif %}{% endfor %}</td>
+                    <td class="small">{{ row.notes|join:" " }}</td>
+                </tr>
+            {% empty %}
+                <tr><td colspan="7" class="text-muted">No links found. Run <em>Collect Network State</em> on these devices (CDP and LLDP are collected by default), or add cables in Nautobot.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% if graph.stats.not_drawn %}<p class="text-muted small mt-2">Not drawn (no links and no platform, e.g. patch panels or PDUs): {{ graph.stats.not_drawn|join:", " }}.</p>{% endif %}
+{{ graph|json_script:"topo-data" }}
+{{ map_key|json_script:"topo-key" }}
+{% endif %}
+{% endblock content %}
+
+{% block javascript %}
+{{ block.super }}
+<script>
+(function () {
+    "use strict";
+    var STATE_STYLE = {
+        verified:   {color: "#2e7d32", dash: "",      width: 2.2},
+        seen:       {color: "#1565c0", dash: "",      width: 2},
+        mismatch:   {color: "#d32f2f", dash: "",      width: 3.2},
+        not_seen:   {color: "#ef6c00", dash: "7 5",   width: 2.2},
+        down:       {color: "#b71c1c", dash: "3 4",   width: 2.4},
+        documented: {color: "#8a8a8a", dash: "7 5",   width: 1.8},
+        gone:       {color: "#9e9e9e", dash: "2 5",   width: 2}
+    };
+    var KIND_STYLE = {
+        firewall:     {fill: "#c62828", text: "FW"},
+        router:       {fill: "#6a1b9a", text: "RTR"},
+        core:         {fill: "#0d47a1", text: "CORE"},
+        distribution: {fill: "#1565c0", text: "DIST"},
+        "switch":     {fill: "#1e88e5", text: "SW"},
+        ap:           {fill: "#00897b", text: "AP"},
+        phone:        {fill: "#6d4c41", text: "TEL"},
+        host:         {fill: "#546e7a", text: "HOST"},
+        circuit:      {fill: "#455a64", text: "WAN"},
+        cloud:        {fill: "#455a64", text: "NET"},
+        unknown:      {fill: "#78909c", text: "?"}
+    };
+    var SVGNS = "http://www.w3.org/2000/svg";
+
+    // Colour the small legend and table swatches even when there is no map.
+    document.querySelectorAll("#topo-legend line[data-state]").forEach(function (line) {
+        var st = STATE_STYLE[line.getAttribute("data-state")] || STATE_STYLE.documented;
+        line.setAttribute("stroke", st.color); line.setAttribute("stroke-width", st.width);
+        if (st.dash) { line.setAttribute("stroke-dasharray", st.dash); }
+    });
+    document.querySelectorAll("[data-state-bg]").forEach(function (el) {
+        el.style.background = (STATE_STYLE[el.getAttribute("data-state-bg")] || STATE_STYLE.documented).color;
+    });
+
+    var dataEl = document.getElementById("topo-data");
+    if (!dataEl) { return; }
+    var graph = JSON.parse(dataEl.textContent);
+    var mapKey = "nns-topology:" + JSON.parse(document.getElementById("topo-key").textContent);
+    var svg = document.getElementById("topo-svg");
+    var panel = document.getElementById("topo-panel");
+    var nodesById = {};
+    graph.nodes.forEach(function (n) { n.x0 = n.x; n.y0 = n.y; nodesById[n.id] = n; });
+
+    // Positions the user dragged nodes to, kept per map in this browser.
+    var saved = {};
+    try { saved = JSON.parse(window.localStorage.getItem(mapKey) || "{}"); } catch (e) { saved = {}; }
+    graph.nodes.forEach(function (n) { if (saved[n.id]) { n.x = saved[n.id][0]; n.y = saved[n.id][1]; } });
+
+    function el(name, attrs, parent) {
+        var e = document.createElementNS(SVGNS, name);
+        Object.keys(attrs || {}).forEach(function (k) { e.setAttribute(k, attrs[k]); });
+        if (parent) { parent.appendChild(e); }
+        return e;
+    }
+    function txt(name, attrs, text, parent) { var e = el(name, attrs, parent); e.textContent = text; return e; }
+
+    var view = {x: 0, y: 0, k: 1};
+    var root = el("g", {}, svg);
+    var linkLayer = el("g", {}, root);
+    var labelLayer = el("g", {}, root);
+    var nodeLayer = el("g", {}, root);
+    var showPorts = true;
+
+    // Parallel links between the same two nodes are drawn as curves side by side.
+    var pairs = {};
+    graph.links.forEach(function (l) {
+        var key = [l.a, l.b].sort().join("|");
+        (pairs[key] = pairs[key] || []).push(l);
+    });
+    Object.keys(pairs).forEach(function (key) {
+        var group = pairs[key];
+        group.forEach(function (l, i) { l.bend = (i - (group.length - 1) / 2) * 26; l.flip = (l.a > l.b) ? -1 : 1; });
+    });
+
+    function geometry(l) {
+        var a = nodesById[l.a], b = nodesById[l.b];
+        var mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+        var dx = b.x - a.x, dy = b.y - a.y, len = Math.sqrt(dx * dx + dy * dy) || 1;
+        var bend = l.bend * l.flip;
+        // Links along one row would run through the devices between their ends: arc them.
+        if (!bend && Math.abs(dy) < 20 && Math.abs(dx) > 200) { bend = Math.min(70, Math.abs(dx) * 0.12) * (l.a < l.b ? 1 : -1) * (dx < 0 ? -1 : 1); }
+        var cx = mx - dy / len * bend, cy = my + dx / len * bend;
+        function at(t) {
+            var u = 1 - t;
+            return [u * u * a.x + 2 * u * t * cx + t * t * b.x, u * u * a.y + 2 * u * t * cy + t * t * b.y];
+        }
+        var d = bend ? ("M" + a.x + "," + a.y + " Q" + cx + "," + cy + " " + b.x + "," + b.y)
+                     : ("M" + a.x + "," + a.y + " L" + b.x + "," + b.y);
+        return {d: d, at: at, len: len, dy: dy, mid: at(0.5)};
+    }
+
+    graph.links.forEach(function (l) {
+        var st = STATE_STYLE[l.state] || STATE_STYLE.documented;
+        var g = el("g", {}, linkLayer);
+        l.path = el("path", {fill: "none", stroke: st.color, "stroke-width": st.width,
+                             "stroke-dasharray": st.dash || "none", "stroke-linecap": "round"}, g);
+        if (l.changed === "new") {
+            l.glow = el("path", {fill: "none", stroke: "#66bb6a", "stroke-width": 9, "stroke-opacity": 0.35}, g);
+            g.insertBefore(l.glow, l.path);
+        }
+        l.hit = el("path", {"class": "link-hit", fill: "none", stroke: "transparent", "stroke-width": 12}, g);
+        l.hit.addEventListener("click", function (ev) { ev.stopPropagation(); showLink(l); });
+        var title = el("title", {}, l.hit);
+        title.textContent = nodesById[l.a].name + " " + (l.a_short || "?") + "  \u2194  " + nodesById[l.b].name + " " +
+            (l.b_short || "?") + "\n" + l.state.replace("_", " ") + (l.notes.length ? "\n" + l.notes.join("\n") : "");
+        var lab = el("g", {}, labelLayer);
+        l.la = txt("text", {"font-size": 10, "text-anchor": "middle", "dominant-baseline": "middle", fill: "#333",
+                            stroke: "#fbfcfd", "stroke-width": 3, "paint-order": "stroke", "font-family": "sans-serif"},
+                   l.a_short || "", lab);
+        l.lb = txt("text", {"font-size": 10, "text-anchor": "middle", "dominant-baseline": "middle", fill: "#333",
+                            stroke: "#fbfcfd", "stroke-width": 3, "paint-order": "stroke", "font-family": "sans-serif"},
+                   l.b_short || "", lab);
+        if (l.changed) {
+            l.lc = txt("text", {"font-size": 10, "font-weight": "bold", "text-anchor": "middle", fill: l.changed === "new" ? "#2e7d32" : "#757575",
+                                stroke: "#fbfcfd", "stroke-width": 3, "paint-order": "stroke", "font-family": "sans-serif"},
+                       l.changed.toUpperCase(), lab);
+        }
+    });
+
+    // Port labels sit near their device. A device with many links spreads its labels out along the lines so
+    // they do not cover each other or the device name.
+    function labelBox(x, y, text) { var w = text.length * 5.8 + 4; return [x - w / 2, y - 7, x + w / 2, y + 7]; }
+    function overlaps(b, boxes) {
+        for (var i = 0; i < boxes.length; i++) {
+            var o = boxes[i];
+            if (b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1]) { return true; }
+        }
+        return false;
+    }
+    function nodeBoxes(n) {
+        var w = Math.max(46, n.name.length * 6.6);
+        return [[n.x - 24, n.y - 18, n.x + 24, n.y + 18], [n.x - w / 2, n.y + 22, n.x + w / 2, n.y + 48]];
+    }
+    function placeLabelsFor(n) {
+        var boxes = nodeBoxes(n);
+        (linksOf[n.id] || []).forEach(function (l) {
+            var isA = l.a === n.id, label = isA ? l.la : l.lb, text = label.textContent;
+            if (!text) { return; }
+            var g = l.geo, start = 34, best = null;
+            for (var d = start; d <= Math.max(start, g.len * 0.46); d += 12) {
+                var t = isA ? d / g.len : 1 - d / g.len, p = g.at(t), box = labelBox(p[0], p[1], text);
+                if (!best) { best = [p, box]; }
+                if (!overlaps(box, boxes)) { best = [p, box]; break; }
+            }
+            if (!best) { return; }
+            boxes.push(best[1]);
+            label.setAttribute("x", best[0][0]); label.setAttribute("y", best[0][1]);
+        });
+    }
+    function drawLink(l, skipLabels) {
+        var g = geometry(l);
+        l.geo = g;
+        l.path.setAttribute("d", g.d); l.hit.setAttribute("d", g.d);
+        if (l.glow) { l.glow.setAttribute("d", g.d); }
+        if (l.lc) { l.lc.setAttribute("x", g.mid[0]); l.lc.setAttribute("y", g.mid[1] - 8); }
+        if (!skipLabels) { placeLabelsFor(nodesById[l.a]); placeLabelsFor(nodesById[l.b]); }
+    }
+    function drawAll() {
+        graph.links.forEach(function (l) { drawLink(l, true); });
+        graph.nodes.forEach(placeLabelsFor);
+    }
+
+    var linksOf = {};
+    graph.links.forEach(function (l) { (linksOf[l.a] = linksOf[l.a] || []).push(l); (linksOf[l.b] = linksOf[l.b] || []).push(l); });
+
+    graph.nodes.forEach(function (n) {
+        var ks = KIND_STYLE[n.kind] || KIND_STYLE.unknown;
+        var outside = !n.in_scope;
+        var g = el("g", {"class": "node"}, nodeLayer);
+        n.g = g;
+        if (n.highlight) { el("rect", {x: -30, y: -22, width: 60, height: 44, rx: 10, fill: "#fff59d", stroke: "#f9a825", "stroke-width": 2}, g); }
+        if (n.kind === "circuit" || n.kind === "cloud") {
+            el("ellipse", {cx: 0, cy: 0, rx: 30, ry: 17, fill: outside ? "#eceff1" : ks.fill, stroke: "#455a64",
+                           "stroke-width": 1.5, "stroke-dasharray": "4 3"}, g);
+        } else if (n.kind === "router") {
+            el("circle", {cx: 0, cy: 0, r: 17, fill: outside ? "#fff" : ks.fill, stroke: ks.fill, "stroke-width": 2,
+                          "stroke-dasharray": outside ? "4 3" : "none"}, g);
+        } else {
+            var w = (n.kind === "ap" || n.kind === "phone" || n.kind === "host") ? 30 : 42;
+            el("rect", {x: -w / 2, y: -15, width: w, height: 30, rx: n.kind === "ap" ? 15 : 5,
+                        fill: outside ? "#fff" : ks.fill, stroke: ks.fill, "stroke-width": 2,
+                        "stroke-dasharray": outside ? "4 3" : "none"}, g);
+            if (n.kind === "firewall" && !outside) {
+                el("path", {d: "M-21,0 H21 M-7,-15 V0 M7,0 V15", stroke: "#fff", "stroke-opacity": 0.45, "stroke-width": 1.2}, g);
+            }
+        }
+        txt("text", {y: 1, "text-anchor": "middle", "dominant-baseline": "middle", "font-size": ks.text.length > 3 ? 9 : 10,
+                     "font-weight": "bold", fill: outside ? ks.fill : "#fff", "font-family": "sans-serif"},
+            n.kind === "circuit" ? "WAN" : ks.text, g);
+        if (n.stale || n.never_collected) {
+            var dot = el("circle", {cx: 20, cy: -14, r: 5.5, fill: n.never_collected ? "#c62828" : "#f9a825", stroke: "#fff", "stroke-width": 1.5}, g);
+            el("title", {}, dot).textContent = n.never_collected ? "No CDP/LLDP data collected" : "Neighbor data is stale (last " + (n.collected_at || "?") + ")";
+        }
+        txt("text", {y: 31, "text-anchor": "middle", "font-size": 11.5, "font-weight": n.in_scope ? "600" : "normal",
+                     fill: "#222", stroke: "#fbfcfd", "stroke-width": 3, "paint-order": "stroke", "font-family": "sans-serif"},
+            n.name, g);
+        var sub = outside ? (n.location || n.platform || "") : (n.model || "");
+        if (sub) {
+            txt("text", {y: 44, "text-anchor": "middle", "font-size": 9.5, fill: "#666", stroke: "#fbfcfd", "stroke-width": 3,
+                         "paint-order": "stroke", "font-family": "sans-serif"}, sub.length > 34 ? sub.slice(0, 33) + "\u2026" : sub, g);
+        }
+        el("title", {}, g).textContent = n.name + (n.model ? "\n" + n.model : "") + (n.mgmt_ip ? "\n" + n.mgmt_ip : "");
+        place(n);
+        g.addEventListener("pointerdown", function (ev) { startDrag(ev, n); });
+        g.addEventListener("click", function (ev) { ev.stopPropagation(); if (!n.moved) { showNode(n); } });
+    });
+
+    function place(n) { n.g.setAttribute("transform", "translate(" + n.x + "," + n.y + ")"); }
+    drawAll();
+
+    // ------------------------------------------------------------------ pan, zoom and drag
+    function applyView() { root.setAttribute("transform", "translate(" + view.x + "," + view.y + ") scale(" + view.k + ")"); }
+    function toMap(cx, cy) { var r = svg.getBoundingClientRect(); return [(cx - r.left - view.x) / view.k, (cy - r.top - view.y) / view.k]; }
+    function bounds() {
+        var xs = graph.nodes.map(function (n) { return n.x; }), ys = graph.nodes.map(function (n) { return n.y; });
+        if (!xs.length) { return {x: 0, y: 0, w: 100, h: 100}; }
+        var x0 = Math.min.apply(null, xs) - 70, y0 = Math.min.apply(null, ys) - 40;
+        return {x: x0, y: y0, w: Math.max.apply(null, xs) + 70 - x0, h: Math.max.apply(null, ys) + 60 - y0};
+    }
+    function fit() {
+        var b = bounds(), r = svg.getBoundingClientRect();
+        view.k = Math.min(2, Math.min(r.width / b.w, r.height / b.h) * 0.95);
+        view.x = (r.width - b.w * view.k) / 2 - b.x * view.k;
+        view.y = (r.height - b.h * view.k) / 2 - b.y * view.k;
+        applyView();
+    }
+    function zoom(factor, cx, cy) {
+        var r = svg.getBoundingClientRect();
+        if (cx === undefined) { cx = r.left + r.width / 2; cy = r.top + r.height / 2; }
+        var p = toMap(cx, cy);
+        view.k = Math.max(0.08, Math.min(4, view.k * factor));
+        view.x = cx - r.left - p[0] * view.k; view.y = cy - r.top - p[1] * view.k;
+        applyView();
+    }
+    svg.addEventListener("wheel", function (ev) { ev.preventDefault(); zoom(ev.deltaY < 0 ? 1.15 : 1 / 1.15, ev.clientX, ev.clientY); }, {passive: false});
+
+    var drag = null;
+    function startDrag(ev, n) {
+        ev.stopPropagation();
+        var p = toMap(ev.clientX, ev.clientY);
+        drag = {node: n, dx: n.x - p[0], dy: n.y - p[1], sx: ev.clientX, sy: ev.clientY};
+        n.moved = false;
+        svg.setPointerCapture(ev.pointerId);
+    }
+    svg.addEventListener("pointerdown", function (ev) {
+        if (drag) { return; }
+        drag = {pan: true, sx: ev.clientX, sy: ev.clientY, vx: view.x, vy: view.y};
+        svg.classList.add("panning");
+        svg.setPointerCapture(ev.pointerId);
+    });
+    svg.addEventListener("pointermove", function (ev) {
+        if (!drag) { return; }
+        if (drag.pan) { view.x = drag.vx + ev.clientX - drag.sx; view.y = drag.vy + ev.clientY - drag.sy; applyView(); return; }
+        if (Math.abs(ev.clientX - drag.sx) + Math.abs(ev.clientY - drag.sy) < 3 && !drag.node.moved) { return; }
+        var p = toMap(ev.clientX, ev.clientY), n = drag.node;
+        n.moved = true; n.x = p[0] + drag.dx; n.y = p[1] + drag.dy;
+        place(n);
+        (linksOf[n.id] || []).forEach(function (l) { drawLink(l, true); });
+        placeLabelsFor(n);
+    });
+    function endDrag() {
+        if (drag && drag.node && drag.node.moved) {
+            saved[drag.node.id] = [Math.round(drag.node.x), Math.round(drag.node.y)];
+            try { window.localStorage.setItem(mapKey, JSON.stringify(saved)); } catch (e) { /* storage full or blocked */ }
+            var n = drag.node; setTimeout(function () { n.moved = false; }, 0);
+            drawAll();
+        }
+        drag = null; svg.classList.remove("panning");
+    }
+    svg.addEventListener("pointerup", endDrag);
+    svg.addEventListener("pointercancel", endDrag);
+    svg.addEventListener("click", function () { panel.style.display = "none"; });
+
+    // ------------------------------------------------------------------ details panel
+    function row(table, label, value, href) {
+        if (value === undefined || value === null || value === "") { return; }
+        var tr = document.createElement("tr");
+        var th = document.createElement("th"); th.textContent = label; tr.appendChild(th);
+        var td = document.createElement("td");
+        if (href) { var a = document.createElement("a"); a.href = href; a.textContent = value; td.appendChild(a); }
+        else { td.textContent = value; }
+        tr.appendChild(td); table.appendChild(tr);
+    }
+    function openPanel(title) {
+        panel.innerHTML = "";
+        var head = document.createElement("div");
+        head.className = "d-flex align-items-center border-bottom px-2 py-1";
+        var strong = document.createElement("strong"); strong.textContent = title; head.appendChild(strong);
+        var close = document.createElement("button"); close.type = "button"; close.className = "btn-close ms-auto"; close.setAttribute("aria-label", "Close");
+        close.addEventListener("click", function () { panel.style.display = "none"; });
+        head.appendChild(close); panel.appendChild(head);
+        var table = document.createElement("table"); table.className = "m-2"; panel.appendChild(table);
+        panel.style.display = "block";
+        return table;
+    }
+    function fmtDate(iso) { if (!iso) { return ""; } var d = new Date(iso); return isNaN(d) ? iso : d.toLocaleString(); }
+    function showNode(n) {
+        var t = openPanel(n.name);
+        row(t, "Kind", n.kind);
+        row(t, "Role", n.role); row(t, "Model", n.model); row(t, "Platform", n.platform);
+        row(t, "Location", n.location); row(t, "Mgmt IP", n.mgmt_ip); row(t, "Status", n.status);
+        if (n.type === "device") {
+            row(t, "Neighbor data", n.protocols && n.protocols.length ? n.protocols.join(", ").toUpperCase() : "none collected");
+            row(t, "Last confirmed", fmtDate(n.collected_at));
+            if (n.stale) { row(t, "Warning", "Neighbor data is older than the stale limit."); }
+            row(t, "Last error", n.last_error);
+            row(t, "Device page", "Open", n.url);
+            if (n.state_url && n.in_scope) { row(t, "Network State", "Tables and history", n.state_url); }
+        } else {
+            row(t, "In Nautobot", n.id.indexOf("x:nbr:") === 0 ? "No. Reported by a neighbor, no matching device name, serial or IP." : "");
+            row(t, "Details", n.detail); if (n.url) { row(t, "Open", "Circuit", n.url); }
+        }
+        var ls = (linksOf[n.id] || []).slice().sort(function (x, y) { return (x.a === n.id ? x.a_port : x.b_port).localeCompare(y.a === n.id ? y.a_port : y.b_port); });
+        ls.forEach(function (l) {
+            var mine = l.a === n.id ? l.a_short : l.b_short, other = nodesById[l.a === n.id ? l.b : l.a];
+            var theirs = l.a === n.id ? l.b_short : l.a_short;
+            row(t, mine || "?", other.name + " " + (theirs || "") + " (" + l.state.replace("_", " ") + ")");
+        });
+    }
+    function showLink(l) {
+        var a = nodesById[l.a], b = nodesById[l.b];
+        var t = openPanel("Link");
+        row(t, "End A", a.name + " " + (l.a_port || "?"), a.url || null);
+        row(t, "End B", b.name + " " + (l.b_port || "?"), b.url || null);
+        row(t, "State", l.state.replace("_", " ") + (l.changed ? " (" + l.changed + ")" : ""));
+        row(t, "Sources", l.sources.map(function (s) { return s.toUpperCase(); }).join(", "));
+        row(t, "Reported by", l.seen_from.join(", "));
+        row(t, "Matched by", (l.matched_by || []).join(", "));
+        if (l.cable) { row(t, "Cable", (l.cable.label || "open") + (l.cable.status ? " (" + l.cable.status + ")" : ""), l.cable.url || null); }
+        (l.notes || []).forEach(function (note) { row(t, "Note", note); });
+    }
+
+    // ------------------------------------------------------------------ toolbar
+    var names = document.getElementById("topo-names");
+    graph.nodes.slice().sort(function (x, y) { return x.name.localeCompare(y.name); }).forEach(function (n) {
+        var o = document.createElement("option"); o.value = n.name; names.appendChild(o);
+    });
+    document.getElementById("topo-search").addEventListener("change", function (ev) {
+        var q = ev.target.value.trim().toLowerCase(); if (!q) { return; }
+        var n = graph.nodes.find(function (x) { return x.name.toLowerCase() === q; }) ||
+                graph.nodes.find(function (x) { return x.name.toLowerCase().indexOf(q) >= 0; });
+        if (!n) { return; }
+        var r = svg.getBoundingClientRect();
+        view.k = Math.max(view.k, 1); view.x = r.width / 2 - n.x * view.k; view.y = r.height / 2 - n.y * view.k; applyView();
+        showNode(n);
+        var ring = el("circle", {cx: 0, cy: 0, r: 34, fill: "none", stroke: "#f9a825", "stroke-width": 4}, n.g);
+        setTimeout(function () { ring.remove(); }, 2500);
+    });
+    document.getElementById("topo-fit").addEventListener("click", fit);
+    document.getElementById("topo-zoom-in").addEventListener("click", function () { zoom(1.25); });
+    document.getElementById("topo-zoom-out").addEventListener("click", function () { zoom(0.8); });
+    document.getElementById("topo-full").addEventListener("click", function (ev) {
+        var wrap = document.getElementById("topo-wrap");
+        wrap.classList.toggle("topo-full");
+        ev.target.textContent = wrap.classList.contains("topo-full") ? "Exit full screen" : "Full screen";
+        if (wrap.classList.contains("topo-full")) { wrap.appendChild(document.querySelector(".btn-toolbar")); }
+        else { wrap.parentNode.insertBefore(document.querySelector(".btn-toolbar"), wrap); }
+        fit();
+    });
+    document.getElementById("topo-ports").addEventListener("click", function (ev) {
+        showPorts = !showPorts; labelLayer.style.display = showPorts ? "" : "none";
+        ev.target.classList.toggle("active", showPorts); ev.target.setAttribute("aria-pressed", showPorts);
+    });
+    document.getElementById("topo-reset").addEventListener("click", function () {
+        saved = {}; try { window.localStorage.removeItem(mapKey); } catch (e) { /* ignore */ }
+        graph.nodes.forEach(function (n) { n.x = n.x0; n.y = n.y0; place(n); });
+        drawAll(); fit();
+    });
+
+    function download(name, blob) {
+        var a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name;
+        document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+    }
+    function fileBase() {
+        var h = document.querySelector("h5"); var base = (h ? h.textContent : "topology").replace(/[^A-Za-z0-9._-]+/g, "_");
+        return "topology_" + base.slice(0, 60);
+    }
+    function svgMarkup() {
+        var b = bounds();
+        var copy = svg.cloneNode(true);
+        copy.setAttribute("viewBox", b.x + " " + b.y + " " + b.w + " " + b.h);
+        copy.setAttribute("width", Math.round(b.w)); copy.setAttribute("height", Math.round(b.h));
+        copy.removeAttribute("id"); copy.removeAttribute("class");
+        copy.firstChild.removeAttribute("transform");
+        var bg = document.createElementNS(SVGNS, "rect");
+        bg.setAttribute("x", b.x); bg.setAttribute("y", b.y); bg.setAttribute("width", b.w); bg.setAttribute("height", b.h); bg.setAttribute("fill", "#ffffff");
+        copy.insertBefore(bg, copy.firstChild);
+        copy.querySelectorAll(".link-hit").forEach(function (h) { h.remove(); });
+        return '<?xml version="1.0" encoding="UTF-8"?>\n' + new XMLSerializer().serializeToString(copy);
+    }
+    document.getElementById("topo-svg-dl").addEventListener("click", function () {
+        download(fileBase() + ".svg", new Blob([svgMarkup()], {type: "image/svg+xml"}));
+    });
+    document.getElementById("topo-png-dl").addEventListener("click", function () {
+        var b = bounds(), scale = 2;
+        var img = new Image();
+        var url = URL.createObjectURL(new Blob([svgMarkup()], {type: "image/svg+xml"}));
+        img.onload = function () {
+            var canvas = document.createElement("canvas");
+            canvas.width = Math.min(16000, Math.round(b.w * scale)); canvas.height = Math.min(16000, Math.round(b.h * scale));
+            var ctx = canvas.getContext("2d"); ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            URL.revokeObjectURL(url);
+            canvas.toBlob(function (blob) { download(fileBase() + ".png", blob); }, "image/png");
+        };
+        img.src = url;
+    });
+    document.getElementById("topo-csv-dl").addEventListener("click", function () {
+        function q(v) { v = (v === undefined || v === null) ? "" : String(v); if (/^[=+\-@\t\r]/.test(v)) { v = "'" + v; } return '"' + v.replace(/"/g, '""') + '"'; }
+        var lines = [["Device", "Port", "Neighbor", "Neighbor port", "State", "Changed", "Sources", "Reported by", "Cable", "Notes"].map(q).join(",")];
+        graph.links.forEach(function (l) {
+            lines.push([nodesById[l.a].name, l.a_port, nodesById[l.b].name, l.b_port, l.state, l.changed || "", l.sources.join(" "),
+                        l.seen_from.join(" "), l.cable ? (l.cable.label || l.cable.id) : "", (l.notes || []).join(" ")].map(q).join(","));
+        });
+        download(fileBase() + "_links.csv", new Blob([lines.join("\r\n") + "\r\n"], {type: "text/csv"}));
+    });
+
+    applyView();
+    // Fit once the browser has sized the SVG.
+    window.requestAnimationFrame(fit);
+})();
+</script>
+{% endblock javascript %}

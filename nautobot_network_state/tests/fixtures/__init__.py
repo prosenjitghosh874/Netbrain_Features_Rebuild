@@ -11,6 +11,7 @@ COMMAND_FILES = {
     "show mac address-table": "show_mac_address_table.txt",
     "show interfaces status": "show_interfaces_status.txt",
     "show cdp neighbors detail": "show_cdp_neighbors_detail.txt",
+    "show lldp neighbors detail": "show_lldp_neighbors_detail.txt",
     "show ip route": "show_ip_route.txt",
     "show running-config": "running_config.txt",
     "show startup-config": "running_config.txt",
@@ -30,6 +31,7 @@ COMMAND_FILES = {
     # Palo Alto PAN-OS
     "show arp all": "panos_show_arp_all.txt",
     "show routing route": "panos_show_routing_route.txt",
+    "show lldp neighbors all": "panos_show_lldp_neighbors_all.txt",
 }
 
 

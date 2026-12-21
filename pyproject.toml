@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nautobot-network-state"
-version = "0.3.0"
-description = "Network State: NetBrain replacement features for Nautobot (state collection, One IP Table, IP search across configs, site health check)."
+version = "0.4.0"
+description = "Network State: NetBrain replacement features for Nautobot (state collection, One IP Table, IP search across configs, site health check, topology maps)."
 readme = "README.md"
 requires-python = ">=3.10,<3.14"
 authors = [{ name = "Network Engineering" }]

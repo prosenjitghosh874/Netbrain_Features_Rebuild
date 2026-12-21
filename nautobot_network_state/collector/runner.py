@@ -15,6 +15,8 @@ InventoryPluginRegister.register("nautobot-inventory", NautobotORMInventory)
 
 # Device replies that mean "this command is not supported here", so nothing should be stored for it.
 _CLI_ERROR = re.compile(r"^\s*% ?(Invalid input|Incomplete command|Ambiguous command|Unknown command)", re.M)
+# "show lldp neighbors detail" when LLDP is switched off ("% LLDP is not enabled"), or PAN-OS rejecting a command.
+_NOT_RUNNING = re.compile(r"^\s*%?\s*LLDP is not enabled|^\s*Invalid syntax|^\s*Server error", re.M | re.I)
 
 # Lines in a config that change on every capture without a real change.
 _VOLATILE_CONFIG = re.compile(
@@ -50,11 +52,24 @@ def collect_device(task: Task, data_types, collect_vrf_arp=True, read_timeout=12
         if _CLI_ERROR.search(output or ""):
             skipped[data_type] = f"'{command}' not supported on this device"
             continue
+        if data_type == "lldp" and _NOT_RUNNING.search(output or ""):
+            skipped[data_type] = "LLDP is not enabled on this device"
+            continue
         if data_type in TEXT_TYPES:
             data[data_type] = clean_config(output)
             continue
-        kwargs = {"raw_names": True} if profile.get("raw_interface_names") and data_type in ("arp", "routes") else {}
-        rows = NORMALIZERS[data_type](parse(ntc_platform, command, output), **kwargs)
+        kwargs = ({"raw_names": True} if profile.get("raw_interface_names") and data_type in ("arp", "routes", "lldp")
+                  else {})
+        if data_type == "lldp":
+            # LLDP is extra: a reply the template cannot read must not fail the rest of the device's collection.
+            try:
+                parsed = parse(ntc_platform, command, output)
+            except Exception as err:  # pylint: disable=broad-except
+                skipped[data_type] = f"could not parse '{command}': {err}"
+                continue
+        else:
+            parsed = parse(ntc_platform, command, output)
+        rows = NORMALIZERS[data_type](parsed, **kwargs)
         if data_type == "arp" and collect_vrf_arp and profile.get("vrf_list"):
             vrf_output = conn.send_command(profile["vrf_list"], read_timeout=read_timeout)
             if not _CLI_ERROR.search(vrf_output or ""):
