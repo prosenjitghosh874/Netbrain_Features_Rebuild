@@ -212,7 +212,7 @@ def kind_from_capabilities(capabilities, platform=""):
 
 
 class _Link:
-    __slots__ = ("a", "a_port", "b", "b_port", "sources", "cable", "observers", "notes", "notes_info", "how")
+    __slots__ = ("a", "a_port", "b", "b_port", "sources", "cable", "observers", "notes", "notes_info", "how", "seen_ports")
 
     def __init__(self, a, a_port, b, b_port):
         self.a, self.a_port, self.b, self.b_port = a, a_port or "", b, b_port or ""
@@ -222,6 +222,7 @@ class _Link:
         self.notes = []  # problems; any note makes the link a mismatch
         self.notes_info = []  # explanations that are not problems
         self.how = set()  # how neighbors were matched to devices
+        self.seen_ports = {}  # node -> port as CDP/LLDP reports it (may differ from the cable record)
 
     def port_of(self, node):
         return self.a_port if node == self.a else self.b_port
@@ -358,6 +359,11 @@ def build_graph(devices, observations, cables=(), port_status=None, collected=No
             links.append(link)
             index(link)
         else:
+            near_known = link.port_of(a)
+            if local and near_known and port_key(near_known) != port_key(local) and "cable" in link.sources:
+                # Found through the far end: the cable lands on another local port than CDP/LLDP reports.
+                link.notes.append(f"Nautobot cable is on {nodes[a]['name']} {short_port(near_known)}, but "
+                                  f"{obs['protocol'].upper()} reports this neighbor on {short_port(local)}.")
             far_known = link.port_of(b)
             if remote and far_known and port_key(far_known) != port_key(remote):
                 if "cable" in link.sources and link.observers.get(b) is None:
@@ -372,6 +378,10 @@ def build_graph(devices, observations, cables=(), port_status=None, collected=No
                     bucket.append(link)
         link.sources.add(obs["protocol"])
         link.observers.setdefault(a, set()).add(obs["protocol"])
+        if local:
+            link.seen_ports.setdefault(a, local)
+        if remote:
+            link.seen_ports.setdefault(b, remote)
         if how:
             link.how.add(how)
         # A cable on this port that leads somewhere else is a mismatch on both links.
@@ -396,6 +406,8 @@ def build_graph(devices, observations, cables=(), port_status=None, collected=No
             "state": state,
             "notes": link.notes + link.notes_info,
             "matched_by": sorted(link.how),
+            # Ports as CDP/LLDP reports them, used to compare dates (cables have no history).
+            "seen_a_port": link.seen_ports.get(link.a, ""), "seen_b_port": link.seen_ports.get(link.b, ""),
         })
 
     # 4. Filter end devices (APs, phones, hosts) unless asked for.
@@ -454,8 +466,8 @@ def _link_state(link, nodes, collected, port_status):
 
 def link_signature(link, nodes_by_id):
     """Identity of a link across two dates: both device names with their ports, order-free."""
-    a = (nodes_by_id[link["a"]]["name"].lower(), port_key(link["a_port"]))
-    b = (nodes_by_id[link["b"]]["name"].lower(), port_key(link["b_port"]))
+    a = (nodes_by_id[link["a"]]["name"].lower(), port_key(link.get("seen_a_port") or link["a_port"]))
+    b = (nodes_by_id[link["b"]]["name"].lower(), port_key(link.get("seen_b_port") or link["b_port"]))
     return tuple(sorted((a, b)))
 
 

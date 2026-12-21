@@ -224,11 +224,34 @@
         var bend = l.bend * l.flip;
         // Links along one row would run through the devices between their ends: arc them.
         if (!bend && Math.abs(dy) < 20 && Math.abs(dx) > 200) { bend = Math.min(70, Math.abs(dx) * 0.12) * (l.a < l.b ? 1 : -1) * (dx < 0 ? -1 : 1); }
-        var cx = mx - dy / len * bend, cy = my + dx / len * bend;
-        function at(t) {
-            var u = 1 - t;
-            return [u * u * a.x + 2 * u * t * cx + t * t * b.x, u * u * a.y + 2 * u * t * cy + t * t * b.y];
+        function curve(k) {
+            var qx = mx - dy / len * k, qy = my + dx / len * k;
+            return function (t) {
+                var u = 1 - t;
+                return [u * u * a.x + 2 * u * t * qx + t * t * b.x, u * u * a.y + 2 * u * t * qy + t * t * b.y];
+            };
         }
+        // A line must never run through a device that is not one of its ends, or it reads as passing through
+        // that device. Bend it around until it is clear.
+        function blocked(fn) {
+            for (var t = 0.06; t < 0.95; t += 0.04) {
+                var p = fn(t);
+                for (var i = 0; i < graph.nodes.length; i++) {
+                    var n = graph.nodes[i];
+                    if (n === a || n === b) { continue; }
+                    if (Math.abs(p[0] - n.x) < 30 && Math.abs(p[1] - n.y) < 24) { return true; }
+                }
+            }
+            return false;
+        }
+        if (blocked(curve(bend))) {
+            var tries = [45, -45, 80, -80, 120, -120, 170, -170, 230, -230];
+            for (var i = 0; i < tries.length; i++) {
+                if (!blocked(curve(bend + tries[i]))) { bend = bend + tries[i]; break; }
+            }
+        }
+        var cx = mx - dy / len * bend, cy = my + dx / len * bend;
+        var at = curve(bend);
         var d = bend ? ("M" + a.x + "," + a.y + " Q" + cx + "," + cy + " " + b.x + "," + b.y)
                      : ("M" + a.x + "," + a.y + " L" + b.x + "," + b.y);
         return {d: d, at: at, len: len, dy: dy, mid: at(0.5)};

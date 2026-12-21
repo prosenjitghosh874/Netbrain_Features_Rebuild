@@ -185,6 +185,19 @@ class GraphTest(unittest.TestCase):
         self.assertEqual(graph["links"][0]["state"], "mismatch")
         self.assertIn("Te1/1/2", graph["links"][0]["notes"][0])
 
+    def test_cable_on_other_local_port_is_mismatch(self):
+        # Cable on access-01 Gi1/0/47, CDP sees the same core port from Gi1/0/48.
+        cable = {"a_device": "a", "a_port": "GigabitEthernet1/0/47", "b_device": "c", "b_port": "TenGigabitEthernet1/1/1",
+                 "b_kind": "device", "cable_id": "k1"}
+        observations = [_obs("a", "GigabitEthernet1/0/48", "core-01", "TenGigabitEthernet1/1/1")]
+        graph = self.build(observations, [cable])
+        self.assertEqual([l["state"] for l in graph["links"]], ["mismatch"])
+        self.assertIn("Gi1/0/48", graph["links"][0]["notes"][0])
+        # Comparing with a date when CDP said the same thing: nothing changed, so nothing is new or gone.
+        result = compare_graphs(graph, self.build(observations))
+        self.assertEqual((result["stats"]["new"], result["stats"]["gone"]), (0, 0))
+        self.assertEqual([l["state"] for l in result["links"]], ["mismatch"])
+
     def test_cable_only_states(self):
         cable = {"a_device": "a", "a_port": "GigabitEthernet1/0/48", "b_device": "c", "b_port": "TenGigabitEthernet1/1/1",
                  "b_kind": "device", "cable_id": "k1"}
