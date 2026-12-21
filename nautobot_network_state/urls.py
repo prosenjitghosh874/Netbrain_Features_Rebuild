@@ -23,6 +23,7 @@ urlpatterns = [
     path("config-ip-search/", views.ConfigIPSearchView.as_view(), name="config_ip_search"),
     path("health-check/", views.HealthCheckView.as_view(), name="health_check"),
     path("health-check/runs/<uuid:pk>/", views.HealthCheckRunView.as_view(), name="health_check_run"),
+    path("topology/", views.TopologyMapView.as_view(), name="topology_map"),
     path("device/<uuid:pk>/network-state/", views.DeviceNetworkStateTabView.as_view(), name="device_tab"),
 ]
 urlpatterns += router.urls

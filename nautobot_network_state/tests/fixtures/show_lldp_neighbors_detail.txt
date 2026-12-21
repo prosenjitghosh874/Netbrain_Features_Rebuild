@@ -1,0 +1,65 @@
+------------------------------------------------
+Local Intf: Gi1/0/47
+Chassis id: 0050.5689.aa01
+Port id: ethernet1/3
+Port Description: ethernet1/3
+System Name: AL13-FW-01.mot-solutions.com
+
+System Description: 
+Palo Alto Networks PA-440 firewall
+
+Time remaining: 101 seconds
+System Capabilities: B,R
+Enabled Capabilities: R
+Management Addresses:
+    IP: 10.0.0.2
+Auto Negotiation - not supported
+Physical media capabilities - not advertised
+Media Attachment Unit type - not advertised
+Vlan ID: - not advertised
+
+------------------------------------------------
+Local Intf: Gi1/0/48
+Chassis id: 7c21.0e11.2233
+Port id: Gi1/0/52
+Port Description: Uplink to access-sw-01
+System Name: closet-sw-02.mot-solutions.com
+
+System Description: 
+Cisco IOS Software, C2960X Software (C2960X-UNIVERSALK9-M), Version 15.2(7)E4, RELEASE SOFTWARE (fc2)
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 1986-2021 by Cisco Systems, Inc.
+Compiled Fri 05-Feb-21 14:52 by mcpre
+
+Time remaining: 95 seconds
+System Capabilities: B
+Enabled Capabilities: B
+Management Addresses:
+    IP: 10.0.0.12
+Auto Negotiation - supported, enabled
+Physical media capabilities:
+    1000baseT(FD)
+Media Attachment Unit type: 30
+Vlan ID: - not advertised
+
+------------------------------------------------
+Local Intf: Gi1/0/12
+Chassis id: 00a0.c9aa.bb01
+Port id: 00a0.c9aa.bb01
+Port Description - not advertised
+System Name - not advertised
+System Description - not advertised
+
+Time remaining: 3412 seconds
+System Capabilities - not advertised
+Enabled Capabilities - not advertised
+Management Addresses - not advertised
+Auto Negotiation - supported, enabled
+Physical media capabilities:
+    1000baseT(FD)
+Media Attachment Unit type: 30
+Vlan ID: - not advertised
+
+
+Total entries displayed: 3
+

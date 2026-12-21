@@ -56,3 +56,32 @@ class OneIPFilterForm(NautobotFilterForm):
     device = DynamicModelMultipleChoiceField(
         queryset=Device.objects.all(), to_field_name="name", required=False, label="Gateway device"
     )
+
+
+class TopologyMapForm(BootstrapMixin, forms.Form):
+    """What to draw: a site (with its child locations) or the neighborhood of one device, now or at a past date."""
+
+    location = DynamicModelChoiceField(queryset=Location.objects.all(), required=False, label="Site",
+                                       help_text="Every device at this location and its child locations.")
+    device = DynamicModelChoiceField(queryset=Device.objects.all(), required=False, label="Or around a device",
+                                     help_text="This device and its neighbors, out to the number of hops.")
+    hops = forms.TypedChoiceField(choices=[(1, "1 hop"), (2, "2 hops"), (3, "3 hops")], coerce=int, initial=1,
+                                  required=False, widget=StaticSelect2)
+    as_of = forms.DateTimeField(required=False, label="As of",
+                                widget=forms.DateTimeInput(attrs={"type": "datetime-local"}, format="%Y-%m-%dT%H:%M"),
+                                input_formats=["%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M", "%Y-%m-%d"],
+                                help_text="Empty for now. A past date draws CDP/LLDP as collected then.")
+    compare_to = forms.DateTimeField(required=False, label="Compare with",
+                                     widget=forms.DateTimeInput(attrs={"type": "datetime-local"},
+                                                                format="%Y-%m-%dT%H:%M"),
+                                     input_formats=["%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M", "%Y-%m-%d"],
+                                     help_text="Optional. Links that appeared or disappeared since this date.")
+    endpoints = forms.BooleanField(required=False, label="Show APs, phones and hosts")
+
+    def clean(self):
+        data = super().clean()
+        if data.get("location") and data.get("device"):
+            raise forms.ValidationError("Pick a site or a device, not both.")
+        if data.get("as_of") and data.get("compare_to") and data["compare_to"] >= data["as_of"]:
+            raise forms.ValidationError("'Compare with' must be earlier than 'As of'.")
+        return data

@@ -4,6 +4,7 @@ Everything here is pure Python (no Django), so parsing can be unit tested with c
 """
 
 import ipaddress
+import re
 
 from ntc_templates.parse import parse_output
 
@@ -15,13 +16,14 @@ DATA_TYPES = {
     "mac": "MAC address table",
     "interfaces": "Interface status",
     "cdp": "CDP neighbors",
+    "lldp": "LLDP neighbors",
     "routes": "Routing table",
     "running_config": "Running config",
     "startup_config": "Startup config",
 }
 
 # Collected by default. Running config comes from Golden Config when it is installed, so it is opt-in here.
-DEFAULT_DATA_TYPES = ["arp", "mac", "interfaces", "cdp", "routes"]
+DEFAULT_DATA_TYPES = ["arp", "mac", "interfaces", "cdp", "lldp", "routes"]
 
 # network_driver (Nautobot Platform) -> profile
 PROFILES = {
@@ -32,6 +34,7 @@ PROFILES = {
             "mac": "show mac address-table",
             "interfaces": "show interfaces status",
             "cdp": "show cdp neighbors detail",
+            "lldp": "show lldp neighbors detail",
             "routes": "show ip route",
             "running_config": "show running-config",
             "startup_config": "show startup-config",
@@ -46,6 +49,7 @@ PROFILES = {
             "mac": "show mac address-table",
             "interfaces": "show interface status",
             "cdp": "show cdp neighbors detail",
+            "lldp": "show lldp neighbors detail",
             "routes": "show ip route",
             "running_config": "show running-config",
             "startup_config": "show startup-config",
@@ -64,6 +68,8 @@ PROFILES["paloalto_panos"] = {
     "ntc_platform": "paloalto_panos",
     "commands": {
         "arp": "show arp all",
+        # Only answers when LLDP is enabled on the firewall's interfaces (Network > Network Profiles > LLDP).
+        "lldp": "show lldp neighbors all",
         # Legacy routing engine. Firewalls on the Advanced Routing Engine reply with an error and are skipped.
         "routes": "show routing route",
     },
@@ -172,6 +178,71 @@ def normalize_cdp(rows):
     ]
 
 
+# LLDP capability codes (IEEE 802.1AB) as the words CDP uses, so one classifier serves both.
+_LLDP_CAPS = {"B": "Switch", "R": "Router", "W": "Trans-Bridge", "T": "Phone", "S": "Host", "P": "Repeater",
+              "C": "Docsis", "O": "Other"}
+_LLDP_CAP_WORDS = {"bridge": "Switch", "router": "Router", "wlan-access-point": "Trans-Bridge",
+                   "telephone": "Phone", "station-only": "Host", "repeater": "Repeater"}
+_MAC_LIKE = re.compile(r"^[0-9a-f]{4}\.[0-9a-f]{4}\.[0-9a-f]{4}$|^([0-9a-f]{2}[:-]){5}[0-9a-f]{2}$|^[0-9a-f]{12}$", re.I)
+
+
+def lldp_capabilities(value):
+    """'B,R' (IOS) or 'bridge router' (PAN-OS) -> 'Switch Router'."""
+    words = []
+    for token in re.split(r"[\s,]+", (value or "").strip()):
+        if not token:
+            continue
+        word = _LLDP_CAPS.get(token.upper()) if len(token) == 1 else _LLDP_CAP_WORDS.get(token.lower(), token)
+        if word and word not in words:
+            words.append(word)
+    return " ".join(words)
+
+
+def looks_like_interface(value):
+    """True for 'Gi1/0/52', 'ethernet1/3', 'Port-channel1'; False for MAC addresses, empty text and sentences."""
+    value = (value or "").strip()
+    if not value or " " in value or _MAC_LIKE.match(value):
+        return False
+    return any(ch.isdigit() for ch in value) and any(ch.isalpha() for ch in value)
+
+
+def normalize_lldp(rows, raw_names=False):
+    """[{local_port, neighbor, neighbor_port, platform, mgmt_ip, capabilities, chassis_id}] from
+    'show lldp neighbors detail' (IOS, NX-OS) or 'show lldp neighbors all' (PAN-OS). Same keys as CDP rows.
+
+    The remote port is the LLDP port ID when it names an interface, else the port description when that does
+    (some devices send their MAC as the port ID). Rows without a local interface (very old IOS) are dropped.
+    """
+    fix = (lambda name: (name or "").strip()) if raw_names else normalize_interface
+    out = []
+    for row in rows:
+        local = (row.get("local_interface") or "").strip()
+        if not local:
+            continue
+        port_id = (row.get("neighbor_port_id") or "").strip()
+        port_desc = (row.get("neighbor_interface") or row.get("neighbor_interface_description") or "").strip()
+        if looks_like_interface(port_id):
+            remote_port = port_id
+        elif looks_like_interface(port_desc):
+            remote_port = port_desc
+        else:
+            remote_port = port_id or port_desc
+        description = (row.get("neighbor_description") or "").strip().splitlines()
+        out.append(
+            {
+                "local_port": fix(local),
+                "neighbor": (row.get("neighbor_name") or "").strip(),
+                "neighbor_port": normalize_interface(remote_port) if looks_like_interface(remote_port)
+                else remote_port,
+                "platform": (row.get("platform") or (description[0] if description else "")).strip()[:200],
+                "mgmt_ip": (row.get("mgmt_address") or "").strip(),
+                "capabilities": lldp_capabilities(row.get("capabilities")),
+                "chassis_id": (row.get("chassis_id") or "").strip(),
+            }
+        )
+    return out
+
+
 def normalize_routes(rows, raw_names=False):
     """[{vrf, prefix, protocol, nexthop_ip, nexthop_if}] from 'show ip route'. Uptime is dropped so unchanged
     tables hash the same between runs."""
@@ -199,6 +270,7 @@ NORMALIZERS = {
     "mac": normalize_mac_table,
     "interfaces": normalize_interfaces,
     "cdp": normalize_cdp,
+    "lldp": normalize_lldp,
     "routes": normalize_routes,
 }
 
@@ -208,6 +280,7 @@ SORT_KEYS = {
     "mac": lambda r: (r["vlan"] if r["vlan"] is not None else -1, r["mac"], r["port"]),
     "interfaces": lambda r: r["port"],
     "cdp": lambda r: (r["local_port"], r["neighbor"]),
+    "lldp": lambda r: (r["local_port"], r["neighbor"], r["chassis_id"]),
     "routes": lambda r: (r["vrf"], r["prefix"], r["nexthop_ip"], r["nexthop_if"]),
 }
 

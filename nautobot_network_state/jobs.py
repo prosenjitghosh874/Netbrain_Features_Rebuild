@@ -136,7 +136,7 @@ class CollectNetworkState(_ScopeMixin, Job):
                 profile = get_profile(device.platform.network_driver) or {}
                 if "mac" in data and profile.get("host_locations", True):
                     ports = classify_ports(
-                        data["mac"], data.get("interfaces", []), data.get("cdp", []),
+                        data["mac"], data.get("interfaces", []), data.get("cdp", []) + data.get("lldp", []),
                         cfg["max_macs_per_access_port"],
                     )
                     created, _ = update_host_locations(device, data["mac"], ports, data.get("interfaces", []), now)
