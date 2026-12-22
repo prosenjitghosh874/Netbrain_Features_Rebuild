@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 import dns.exception
 import dns.resolver
 import dns.reversename
+from django.conf import settings
 from django.utils import timezone
 
 from .models import ArpEntry
@@ -22,12 +23,31 @@ PLACEHOLDER = re.compile(
 PLACEHOLDER_SQL = PLACEHOLDER.pattern
 
 
-def dns_servers(cfg):
-    """dns_servers from the app settings as a list. A plain string ("10.9.9.9, 10.9.9.10") is accepted too."""
-    value = cfg.get("dns_servers") or []
+def _as_list(value):
     if isinstance(value, str):
         value = re.split(r"[\s,;]+", value)
-    return [str(server).strip() for server in value if str(server).strip()]
+    return [str(server).strip() for server in value or [] if str(server).strip()]
+
+
+def dns_servers(cfg=None):
+    """DNS servers to ask, as a list: a non-empty dns_servers in the app config (PLUGINS_CONFIG) wins, otherwise
+    the value set in Nautobot's Configuration page (default 10.9.9.9). Strings may be comma-separated."""
+    if cfg is not None and _as_list(cfg.get("dns_servers")):
+        return _as_list(cfg.get("dns_servers"))
+    configured = settings.PLUGINS_CONFIG.get("nautobot_network_state", {}).get("dns_servers")
+    if _as_list(configured):
+        return _as_list(configured)
+    try:
+        from constance import config  # pylint: disable=import-outside-toplevel
+
+        return _as_list(getattr(config, "nautobot_network_state__dns_servers"))
+    except Exception:  # pylint: disable=broad-except  # Constance table not ready (fresh install)
+        return []
+
+
+CONFIG_PAGE = "/admin/constance/config/"
+CONFIG_HINT = ("Set DNS servers in Nautobot under Admin > Configuration, section Network State "
+               f"({CONFIG_PAGE}), or on the Resolve DNS Names job form.")
 
 
 def is_placeholder(name):

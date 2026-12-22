@@ -150,7 +150,8 @@ class ArpEntryUIViewSet(_ReadOnlyViewSet):
             from .dnslookup import dns_servers  # pylint: disable=import-outside-toplevel
             from .jobs import app_settings  # pylint: disable=import-outside-toplevel
 
-            context["dns_servers_missing"] = not dns_servers(app_settings())
+            context["dns_servers"] = dns_servers(app_settings())
+            context["dns_servers_missing"] = not context["dns_servers"]
             context["unknown_only"] = request.GET.get("unknown_only") in ("true", "True", "on", "1")
             context["search_q"] = request.GET.get("q", "")
         return context
@@ -216,15 +217,17 @@ class OneIPResolveDNSView(PermissionRequiredMixin, View):
 
 def dns_problem_text(ip, problem, servers, timeout):
     """Why there is no DNS name, in words for the page."""
-    hint = ("Set dns_servers to your internal DNS servers in the app's Configure App settings "
-            "(Nautobot Cloud) or PLUGINS_CONFIG." if not servers else "")
-    where = ", ".join(servers) if servers else "Nautobot's own resolver (dns_servers is not set)"
+    from .dnslookup import CONFIG_HINT  # pylint: disable=import-outside-toplevel
+
+    hint = CONFIG_HINT if not servers else ""
+    where = ", ".join(servers) if servers else "Nautobot's own resolver (no DNS servers are set)"
     if problem == "placeholder":
         return (f"No real DNS name for {ip}: {where} only gave a cloud placeholder name (like ip-10-1-2-3.ec2.internal), "
                 f"which is not stored. {hint}").strip()
     if problem.startswith("error"):
         return (f"DNS lookup for {ip} failed on {where} ({problem[7:]}, timeout {timeout}s). "
-                + (hint or "Check that the VPN lets Nautobot reach those servers on port 53."))
+                + (hint or "Check that the VPN lets Nautobot reach those servers on port 53, or change them under "
+                           "Admin > Configuration, section Network State."))
     return f"No DNS name (PTR record) for {ip} on {where}. {hint}".strip()
 
 

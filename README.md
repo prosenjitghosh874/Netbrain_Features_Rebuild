@@ -135,7 +135,7 @@ Nothing on this page touches the devices. It needs `dcim.view_device` and `view_
 | Switch Port | Newest access-port location of the MAC, as `switch.port`. |
 | Possible Switch Port | A non-trunk port with more than `max_macs_per_access_port` MACs (default 50): the host is behind it, most likely on an unmanaged switch or hub. |
 | VLAN ID | From the switch port, else from a `VlanNN` gateway interface. |
-| DNS Name | Reverse DNS (PTR). Filled by **Resolve DNS** on a row or the **Resolve DNS Names** job ("Resolve All DNS"). Set `dns_servers` to your internal DNS servers, reachable over the VPN. Without it, Nautobot Cloud's own AWS resolver answers with placeholders like `ip-10-1-2-3.ec2.internal`; from 0.4.5 those are never stored, the page warns that `dns_servers` is missing, and the job clears placeholders stored earlier. |
+| DNS Name | Reverse DNS (PTR). Filled by **Resolve DNS** on a row or the **Resolve DNS Names** job ("Resolve All DNS"). DNS servers are set in Nautobot under **Admin > Configuration**, section *Network State* (default `10.9.9.9`, from 0.4.7), or per run on the job form; a non-empty `dns_servers` list in the app config overrides both. Without servers, Nautobot Cloud's own AWS resolver answers with placeholders like `ip-10-1-2-3.ec2.internal`; from 0.4.5 those are never stored, the page warns that `dns_servers` is missing, and the job clears placeholders stored earlier. |
 | Gateway | `device.interface` that holds the ARP entry, e.g. `ZUK120-CORE.Vlan20`. |
 | Unknown End System | The IP is not recorded in Nautobot IPAM (NetBrain meant "not in its End System list"; this is the closest Nautobot equivalent). |
 
@@ -151,14 +151,14 @@ The page shows the config date on every hit.
 ## Install on Nautobot Cloud
 
 1. Build the package (or download it from the pull request / release): `python -m build --sdist` gives
-   `dist/nautobot_network_state-0.4.6.tar.gz`.
+   `dist/nautobot_network_state-0.4.7.tar.gz`.
 2. In the Nautobot Cloud console open the instance, **Apps > Install Apps > Custom > Uploaded Package**, and drop in
    the `.tar.gz`. Module name: `nautobot_network_state`.
 3. In **Configure App** you can leave everything empty to use the defaults, or paste for example:
    ```json
    {"retention_days": 90, "batch_size": 100, "collect_vrf_arp": true, "command_read_timeout": 120,
     "mac_display_format": "cisco", "max_macs_per_access_port": 50,
-    "dns_servers": ["10.0.0.53", "10.0.0.54"], "dns_timeout": 2, "dns_workers": 20, "topology_stale_hours": 72}
+    "dns_timeout": 2, "dns_workers": 20, "topology_stale_hours": 72}
    ```
 4. Choose **Update Now**. Installing builds a new image; if the build fails the instance stays on its current image.
    Do it on a non-production instance first if you have one.

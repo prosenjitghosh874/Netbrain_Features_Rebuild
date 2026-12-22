@@ -2,7 +2,7 @@
 
 from importlib import metadata
 
-from nautobot.apps import NautobotAppConfig
+from nautobot.apps import ConstanceConfigItem, NautobotAppConfig
 
 try:
     __version__ = metadata.version("nautobot-network-state")
@@ -43,13 +43,23 @@ class NetworkStateConfig(NautobotAppConfig):
         # Site Health Check thresholds. Any key of health/checks.py DEFAULT_THRESHOLDS can be set here, for
         # example {"cpu_alert_pct": 85, "ping_target": "1.1.1.1", "counter_sample_seconds": 30}.
         "health_check": {},
-        # Reverse DNS for the One-IP Table. Empty list: the resolvers Nautobot itself uses. Internal names usually
-        # need your own DNS servers here, reachable over the VPN, e.g. ["10.9.9.53", "10.9.9.54"].
-        "dns_servers": [],
+        # Reverse DNS for the One-IP Table. dns_servers is set in Nautobot's own Configuration page (see
+        # constance_config below); a non-empty "dns_servers" list here overrides it.
         "dns_timeout": 2,
         "dns_workers": 20,
         # Topology Map: a device's CDP/LLDP data older than this is flagged as stale on the map.
         "topology_stale_hours": 72,
+    }
+    # Settings people can change in Nautobot itself (Admin > Configuration, section "Network State"),
+    # without a new app configuration.
+    constance_config = {
+        "dns_servers": ConstanceConfigItem(
+            default="10.9.9.9",
+            help_text="DNS servers for Resolve DNS in the One-IP Table, comma-separated, reachable from Nautobot "
+                      "over the VPN. Empty uses Nautobot's own resolver, which on Nautobot Cloud does not know "
+                      "internal names.",
+            field_type=str,
+        ),
     }
 
 

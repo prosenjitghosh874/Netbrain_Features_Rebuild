@@ -364,6 +364,9 @@ class ResolveDNSNames(Job):
     only_missing = BooleanVar(default=True, description="Skip IPs that already have a name.")
     older_than_days = IntegerVar(default=7, min_value=0,
                                  description="Re-resolve names looked up more than this many days ago. 0 = all.")
+    dns_servers = StringVar(required=False, label="DNS servers",
+                            description="Comma-separated, for this run only. Empty uses the DNS servers set under "
+                                        "Admin > Configuration, section Network State (default 10.9.9.9).")
 
     class Meta:
         name = "Resolve DNS Names"
@@ -372,17 +375,18 @@ class ResolveDNSNames(Job):
         soft_time_limit = 2 * 60 * 60
         time_limit = 3 * 60 * 60
 
-    def run(self, *, locations=None, only_missing=True, older_than_days=7):  # pylint: disable=arguments-differ
+    def run(self, *, locations=None, only_missing=True, older_than_days=7, dns_servers=""):  # pylint: disable=arguments-differ
         from django.db.models import Q  # pylint: disable=import-outside-toplevel
 
-        from .dnslookup import clear_placeholders, dns_servers, resolve_many, save_names  # pylint: disable=import-outside-toplevel
+        from .dnslookup import CONFIG_HINT, clear_placeholders, resolve_many, save_names  # pylint: disable=import-outside-toplevel
+        from .dnslookup import _as_list  # pylint: disable=import-outside-toplevel
+        from .dnslookup import dns_servers as configured_dns  # pylint: disable=import-outside-toplevel
 
         cfg = app_settings()
-        servers = dns_servers(cfg)
+        servers = _as_list(dns_servers) or configured_dns(cfg)
         if not servers:
-            self.logger.warning("dns_servers is not set in the app settings, so Nautobot's own resolver is used. On "
-                                "Nautobot Cloud it does not know internal names. Set dns_servers to your internal "
-                                "DNS servers in Configure App.")
+            self.logger.warning("No DNS servers are set, so Nautobot's own resolver is used. On Nautobot Cloud it "
+                                "does not know internal names. " + CONFIG_HINT)
         cleared = clear_placeholders()
         if cleared:
             self.logger.info("Cleared %d cloud placeholder names (like ip-10-1-2-3.ec2.internal) stored earlier.",
@@ -410,7 +414,7 @@ class ResolveDNSNames(Job):
             names = resolve_many(chunk, servers, float(cfg["dns_timeout"]), int(cfg["dns_workers"]), problems)
             named += save_names(names)
         if problems.get("placeholder"):
-            self.logger.warning("%d IPs only got a cloud placeholder name, which was not stored. Set dns_servers.",
+            self.logger.warning("%d IPs only got a cloud placeholder name, which was not stored. " + CONFIG_HINT,
                                 problems["placeholder"])
         if problems.get("error"):
             self.logger.warning("%d lookups failed or timed out on %s. Check that the VPN lets Nautobot reach them "

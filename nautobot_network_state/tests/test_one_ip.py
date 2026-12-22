@@ -2,6 +2,7 @@
 
 from unittest import mock
 
+from constance.test import override_config
 from django.contrib.contenttypes.models import ContentType
 from django.test import SimpleTestCase, override_settings
 from django.urls import reverse
@@ -195,11 +196,12 @@ class DnsPlaceholderTest(TestCase):
 
         self.assertEqual(dns_servers({"dns_servers": "10.9.9.9, 10.9.9.10"}), ["10.9.9.9", "10.9.9.10"])
         self.assertEqual(dns_servers({"dns_servers": ["10.9.9.9"]}), ["10.9.9.9"])
-        self.assertEqual(dns_servers({}), [])
+        self.assertEqual(dns_servers({}), ["10.9.9.9"])  # Configuration page default
         self.assertEqual(_resolver(["10.9.9.9"]).nameservers, ["10.9.9.9"])
 
     def test_resolve_one_placeholder_not_stored_and_explained(self):
-        with mock.patch("nautobot_network_state.dnslookup.lookup_ptr", return_value=("", "placeholder")):
+        with mock.patch("nautobot_network_state.dnslookup.lookup_ptr", return_value=("", "placeholder")), \
+                override_config(nautobot_network_state__dns_servers=""):
             response = self.client.post(self.url)
         self.entry.refresh_from_db()
         self.assertEqual(self.entry.dns_name, "")
@@ -207,15 +209,27 @@ class DnsPlaceholderTest(TestCase):
 
         text = " ".join(str(m) for m in get_messages(response.wsgi_request))
         self.assertIn("cloud placeholder name", text)
-        self.assertIn("dns_servers is not set", text)
+        self.assertIn("no DNS servers are set", text)
+        self.assertIn("Admin > Configuration", text)
 
     def test_list_banner_when_dns_servers_missing(self):
-        response = self.client.get(reverse("plugins:nautobot_network_state:arpentry_list"))
-        self.assertContains(response, "no <code>dns_servers</code> are set")
-        cfg = {"nautobot_network_state": {"dns_servers": ["10.9.9.9"]}}
-        with override_settings(PLUGINS_CONFIG=cfg):
-            response = self.client.get(reverse("plugins:nautobot_network_state:arpentry_list"))
-        self.assertNotContains(response, "no <code>dns_servers</code> are set")
+        url = reverse("plugins:nautobot_network_state:arpentry_list")
+        with override_config(nautobot_network_state__dns_servers=""):
+            self.assertContains(self.client.get(url), "no DNS servers are set")
+        response = self.client.get(url)
+        self.assertNotContains(response, "no DNS servers are set")
+        self.assertContains(response, "Resolve DNS asks 10.9.9.9.")
+
+    def test_dns_servers_default_config_and_override(self):
+        from nautobot_network_state.dnslookup import dns_servers  # pylint: disable=import-outside-toplevel
+
+        self.assertEqual(dns_servers(), ["10.9.9.9"])
+        with override_config(nautobot_network_state__dns_servers="10.1.1.1, 10.1.1.2"):
+            self.assertEqual(dns_servers(), ["10.1.1.1", "10.1.1.2"])
+            cfg = {"nautobot_network_state": {"dns_servers": ["10.2.2.2"]}}
+            with override_settings(PLUGINS_CONFIG=cfg):
+                self.assertEqual(dns_servers(), ["10.2.2.2"])
+            self.assertEqual(dns_servers({"dns_servers": []}), ["10.1.1.1", "10.1.1.2"])
 
     def test_clear_placeholders(self):
         from nautobot_network_state.dnslookup import clear_placeholders  # pylint: disable=import-outside-toplevel
@@ -224,3 +238,23 @@ class DnsPlaceholderTest(TestCase):
         self.assertEqual(clear_placeholders(), 1)
         self.entry.refresh_from_db()
         self.assertEqual(self.entry.dns_name, "")
+
+
+class ResolveJobServersTest(TransactionTestCase):
+    databases = ("default", "job_logs")
+
+    def test_job_form_servers_win(self):
+        _populate(make_device())
+        seen = {}
+
+        def fake(ips, servers, *args, **kwargs):
+            seen["servers"] = servers
+            return {ip: "" for ip in ips}
+
+        with mock.patch("nautobot_network_state.dnslookup.resolve_many", side_effect=fake):
+            create_job_result_and_run_job("nautobot_network_state.jobs", "ResolveDNSNames", dns_servers="10.3.3.3")
+        self.assertEqual(seen["servers"], ["10.3.3.3"])
+        with mock.patch("nautobot_network_state.dnslookup.resolve_many", side_effect=fake):
+            create_job_result_and_run_job("nautobot_network_state.jobs", "ResolveDNSNames", only_missing=False,
+                                          older_than_days=0)
+        self.assertEqual(seen["servers"], ["10.9.9.9"])
