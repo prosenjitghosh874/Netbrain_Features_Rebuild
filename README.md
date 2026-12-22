@@ -51,6 +51,8 @@ an outside service:
 - Name an interface and a device to look at just that interface: *check utilization of Te1/1/1 on ZIN110-CORE*,
   *check Po101 and Gi1/0/48 on zin110 core*. It shows in/out use against the interface bandwidth, status, and
   errors or drops going up during the 30 s sample.
+- Ask for everything to troubleshoot one device: *run all checks on ZIN110-CORE*, *troubleshoot zin110 cedge, run
+  everything*, or the device's *Run all checks* button. That runs levels 1, 2 and 3. *deep dive* runs level 3 only.
 - Before anything runs, the page shows what it understood (site, devices, interfaces, checks, any guesses), with
   *Run these checks* and *Change the request*.
 
@@ -70,7 +72,21 @@ check* button.
 | 2 | Spanning tree | `show spanning-tree detail \| include ...` | A topology change in the last 24 h, with the port it came from. (NetBrain alerted on changes from weeks ago.) |
 | 2 | Interface flaps | `show logging \| include UPDOWN` | An interface went down 3 or more times in 12 h (1 or 2 is a warning). |
 | 2 | Internet ping | `ping 8.8.8.8 repeat 5` | No replies is an alert; loss or RTT over 150 ms a warning. |
+| 3 | Hardware | `show environment all` (NX-OS `show environment`) | A fan, power supply or temperature reports failed / bad / critical / red; an empty or yellow item is a warning. |
+| 3 | Switch stack | `show switch` | A member that is not Ready; no standby in a stack. |
+| 3 | Err-disabled ports | `show interfaces status err-disabled` | Any port, with the reason (bpduguard, psecure...). |
+| 3 | Serious log messages | `show logging \| include -[0-3]-` | Severity 0 to 2 in the last 24 h is an alert, severity 3 a warning. Grouped by message type. Link up/down is left to the flaps check. |
+| 3 | Routing neighbours | `show ip ospf neighbor`, `show ip bgp summary`, `show ip bgp [vpnv4 all] neighbors \| include ...`, `show ip eigrp neighbors` | A neighbour not up, stuck, reset in the last 24 h, or gone since the last run. For each one it then runs `show ip route <neighbour>` and `show ip route` in the same session and reports: reset reason, how often it dropped, the interface toward it and that interface's state and error counters, and the routes that used the neighbour 24 h ago (from the collector) and where each goes now. |
+| 3 | Clock and NTP | `show ntp status` | Not synchronised (log times may be wrong). |
+| 3 | Half duplex | `show interfaces` | A connected port running half duplex. |
+| 3 | Power over Ethernet | `show power inline` | A port faulty, power-deny or err-disabled is an alert; a module using 90 % of its PoE budget a warning. |
+| 3 | Spanning tree blocked ports | `show spanning-tree inconsistentports` | Any root, loop or type inconsistent port. |
 | on request | Interface usage | `show interfaces`, twice | Only for interfaces named in the request. Down is an alert; use 70 / 90 % of the interface bandwidth (either direction) a warning / alert; errors going up an alert, drops a warning. |
+
+**Read-only.** Every command goes through one function that sends only `show`, `ping` and `traceroute`
+commands with no redirect to a file. Anything else is refused before it reaches the device, and a test checks
+every command the checks can plan. For a second layer, give the Nornir credentials a read-only privilege level on
+the devices (TACACS).
 
 Devices that cannot be reached over SSH show as an alert with the error and the last successful collection.
 Palo Alto firewalls are listed as "not built yet" for now.
@@ -166,7 +182,7 @@ The page shows the config date on every hit.
 ## Install on Nautobot Cloud
 
 1. Build the package (or download it from the pull request / release): `python -m build --sdist` gives
-   `dist/nautobot_network_state-0.5.0.tar.gz`.
+   `dist/nautobot_network_state-0.6.0.tar.gz`.
 2. In the Nautobot Cloud console open the instance, **Apps > Install Apps > Custom > Uploaded Package**, and drop in
    the `.tar.gz`. Module name: `nautobot_network_state`.
 3. In **Configure App** you can leave everything empty to use the defaults, or paste for example:

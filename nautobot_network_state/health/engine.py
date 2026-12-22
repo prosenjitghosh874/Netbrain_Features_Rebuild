@@ -95,10 +95,10 @@ def _circuit_links_legacy(device):
 
 
 def history_as_of(device, hours):
-    """{"interfaces"|"cdp": {"rows", "captured_at"}} as the collector saw them `hours` ago."""
+    """{"interfaces"|"cdp"|"routes": {"rows", "captured_at"}} as the collector saw them `hours` ago."""
     cutoff = timezone.now() - timedelta(hours=hours)
     out = {}
-    for data_type in ("interfaces", "cdp"):
+    for data_type in ("interfaces", "cdp", "routes"):
         snap = (StateSnapshot.objects.filter(device=device, data_type=data_type, captured_at__lte=cutoff)
                 .order_by("-captured_at").first())
         if snap and isinstance(snap.data, list):
@@ -149,10 +149,15 @@ def execute(run, devices, checks, logger, batch_size=100, read_timeout=120):
 
     for start in range(0, len(supported), max(batch_size, 1)):
         batch = supported[start: start + batch_size]
-        plans = {d.name: plan_commands(checks, d.platform.network_driver, thresholds) for d in batch}
+        followup_ids = [c.id for c in checks if c.followup]
+        plans = {}
+        for d in batch:
+            commands, sampled = plan_commands(checks, d.platform.network_driver, thresholds)
+            previous = previous_metrics(d, followup_ids, exclude_run=run) if followup_ids else {}
+            plans[d.name] = (commands, sampled, {"checks": followup_ids, "previous": previous})
         try:
             results = run_health_batch(Device.objects.filter(pk__in=[d.pk for d in batch]), plans,
-                                       thresholds["counter_sample_seconds"], read_timeout)
+                                       thresholds["counter_sample_seconds"], read_timeout, thresholds=thresholds)
         except Exception as err:  # pylint: disable=broad-except
             logger.error("Could not start the device sessions: %s", err)
             results = {}

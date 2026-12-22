@@ -263,7 +263,8 @@ class HealthCheckView(PermissionRequiredMixin, View):
         return {"title": "Site Health Check", "form": form, "runs": runs, **extra}
 
     def get(self, request):
-        initial = {"levels": ["1"], "escalate": True}
+        levels = [v for v in request.GET.getlist("levels") if v in {"1", "2", "3"}]
+        initial = {"levels": levels or ["1"], "escalate": not levels}
         if request.GET.get("location"):
             initial["location"] = request.GET["location"]
         if request.GET.getlist("devices"):

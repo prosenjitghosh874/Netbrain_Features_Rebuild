@@ -1,0 +1,6 @@
+*Dec 20 09:12:44.123: %PLATFORM_PM-3-INTVLANINUSE: Switch 1 R0/0: fed: internal vlan of interface Gi1/0/5 is in use
+*Dec 20 13:02:11.411: %BGP-3-NOTIFICATION: sent to neighbor 10.255.1.2 4/0 (hold time expired) 0 bytes
+*Dec 20 13:02:11.415: %BGP-5-ADJCHANGE: neighbor 10.255.1.2 Down BGP Notification sent
+*Dec 20 13:05:40.001: %LINK-3-UPDOWN: Interface GigabitEthernet0/0/1, changed state to down
+*Dec 20 13:20:02.877: %PLATFORM-2-PS_FAIL: Switch 2: power supply B faulty or no input power
+*Dec 18 01:00:00.000: %SYS-3-CPUHOG: Task is running for (2004)msecs, more than (2000)msecs

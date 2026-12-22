@@ -1,0 +1,4 @@
+
+Neighbor ID     Pri   State           Dead Time   Address         Interface
+10.0.0.21         1   FULL/DR         00:00:35    10.1.99.2       Vlan99
+10.0.0.22         1   INIT/DROTHER    00:00:31    10.1.99.3       Vlan99

@@ -1,7 +1,18 @@
 """Helpers for running show commands over a Netmiko session so one slow or failing command does not lose the
 others. No Django imports."""
 
+import re
 import time
+
+# Only these may ever be sent to a device. Nothing here can change a device: no configure, write, copy, reload,
+# clear, debug, delete or similar, and no pipe to a file.
+READ_ONLY = re.compile(r"^\s*(show|ping|traceroute)\s", re.I)
+_BLOCKED_IN_COMMAND = re.compile(r"[;\n\r]|\|\s*(redirect|tee|append)\b|>\s*\S", re.I)
+
+
+def is_read_only(command):
+    """True when the command is a show, ping or traceroute with no redirect to a file."""
+    return bool(READ_ONLY.match(command or "")) and not _BLOCKED_IN_COMMAND.search(command or "")
 
 
 def error_summary(err, limit=300):
@@ -16,6 +27,8 @@ def error_summary(err, limit=300):
 
 def send(conn, command, read_timeout, platform=""):
     """Run one command. Returns (output, None) or (None, error message naming the command, platform and time)."""
+    if not is_read_only(command):
+        return None, f"'{command}' was not sent: only show, ping and traceroute commands are allowed."
     started = time.monotonic()
     try:
         return conn.send_command(command, read_timeout=read_timeout), None

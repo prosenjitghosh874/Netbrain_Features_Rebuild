@@ -1,0 +1,4 @@
+
+Port         Name               Status       Reason               Err-disabled Vlans
+Gi1/0/16     Printer-2F         err-disabled bpduguard
+Gi2/0/7                         err-disabled psecure-violation

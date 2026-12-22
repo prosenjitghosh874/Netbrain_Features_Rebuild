@@ -1,0 +1,5 @@
+Name                 Interface                Type
+-------------------- ------------------------ ------------
+VLAN0020             Gi1/0/48                 Root Inconsistent
+
+Number of inconsistent ports (segments) in the system : 1

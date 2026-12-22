@@ -1,0 +1,12 @@
+Codes: L - local, C - connected, S - static, R - RIP, M - mobile, B - BGP
+       D - EIGRP, EX - EIGRP external, O - OSPF, IA - OSPF inter area
+
+Gateway of last resort is 10.255.3.2 to network 0.0.0.0
+
+B*    0.0.0.0/0 [20/0] via 10.255.3.2, 00:17:40
+      10.0.0.0/8 is variably subnetted, 5 subnets, 3 masks
+C        10.1.20.0/24 is directly connected, Vlan20
+L        10.1.20.1/32 is directly connected, Vlan20
+C        10.255.3.0/30 is directly connected, GigabitEthernet0/0/3
+L        10.255.3.1/32 is directly connected, GigabitEthernet0/0/3
+B        10.60.0.0/16 [20/0] via 10.255.3.2, 3w2d

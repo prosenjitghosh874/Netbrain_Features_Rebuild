@@ -58,7 +58,10 @@
             Describe the problem (<em>wifi slow</em>, <em>internet down</em>, <em>phones choppy</em>) and the checks
             that fit run, or name checks (<em>level 2</em>, <em>wan</em>, <em>stp</em>, <em>flaps</em>, <em>bfd</em>,
             <em>crc</em>, <em>cpu</em>). Name an interface to look at just that one:
-            <em>check Te1/1/1 on ZIN110-CORE</em>. You see what was understood before anything runs.
+            <em>check Te1/1/1 on ZIN110-CORE</em>. To troubleshoot one device, ask for everything:
+            <em>run all checks on ZIN110-CORE</em> (levels 1 to 3, including hardware, logs, PoE and BGP/OSPF/EIGRP
+            with the affected interface and where the routes go now). You see what was understood before anything
+            runs. Only show, ping and traceroute commands are ever sent to a device.
         </p>
     </div>
 </div>

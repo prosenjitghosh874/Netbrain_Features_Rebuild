@@ -11,7 +11,7 @@ from netutils.interface import canonical_interface_name
 
 # Words that pick specific checks. If none appear, the whole of Level 1 runs, with Level 2 when Level 1 alerts.
 TOPICS = {
-    "reboot": ("reboot", "reload", "rebooted", "power", "uptime", "restarted"),
+    "reboot": ("reboot", "reload", "rebooted", "power cycle", "power-cycle", "uptime", "restarted"),
     "cpu_memory": ("cpu", "memory", "mem"),
     "wan_bandwidth": ("wan", "bandwidth", "circuit", "utilisation", "utilization", "saturated", "congestion"),
     "config_change": ("config", "configuration", "change", "changed"),
@@ -22,11 +22,21 @@ TOPICS = {
     "stp": ("stp", "spanning", "spanning-tree", "loop", "broadcast"),
     "flaps": ("flap", "flaps", "flapping", "bouncing"),
     "internet_ping": ("ping", "8.8.8.8"),
+    "hardware": ("hardware", "fan", "fans", "psu", "power supply", "power supplies", "temperature", "overheating",
+                 "environment"),
+    "stack": ("stack", "stackwise", "member"),
+    "err_disabled": ("err-disabled", "errdisabled", "errdisable", "err-disable", "bpduguard", "psecure"),
+    "log_errors": ("log", "logs", "logging", "syslog"),
+    "routing": ("ospf", "bgp", "eigrp", "routing", "adjacency", "peering"),
+    "ntp": ("ntp", "clock"),
+    "duplex": ("duplex", "half-duplex", "mismatch"),
+    "poe": ("poe", "power over ethernet", "inline power", "not powering"),
+    "stp_inconsistent": ("inconsistent", "blocked", "root guard", "loop guard"),
 }
 # Symptoms people describe, mapped to the checks that can explain them. Used when no check is named outright.
 SYMPTOMS = (
     (("wifi", "wi-fi", "wireless", "ssid", "ap", "aps", "access-point", "access-points"),
-     ("changes", "flaps", "interface_errors", "stp", "cpu_memory")),
+     ("changes", "flaps", "interface_errors", "stp", "cpu_memory", "poe", "err_disabled")),
     (("internet", "browsing", "websites", "website", "web", "outside", "cloud", "saas", "teams", "zoom", "o365"),
      ("internet_ping", "wan_bandwidth", "bfd", "qfp_drops")),
     (("latency", "lag", "laggy", "loss", "packet-loss", "timeouts", "timeout", "jitter", "choppy"),
@@ -34,9 +44,9 @@ SYMPTOMS = (
     (("voice", "phone", "phones", "calls", "call", "audio", "video"),
      ("interface_errors", "wan_bandwidth", "qfp_drops", "changes")),
     (("slow", "sluggish", "performance", "speed"),
-     ("wan_bandwidth", "interface_errors", "cpu_memory", "qfp_drops")),
+     ("wan_bandwidth", "interface_errors", "cpu_memory", "qfp_drops", "duplex")),
     (("down", "outage", "unreachable", "offline", "dead", "lost", "disconnected", "disconnects", "intermittent"),
-     ("reboot", "flaps", "changes", "bfd", "internet_ping")),
+     ("reboot", "flaps", "changes", "bfd", "internet_ping", "err_disabled", "routing", "hardware")),
     (("printer", "printers", "camera", "cameras", "port", "ports", "desk", "jack"),
      ("changes", "flaps", "interface_errors")),
 )
@@ -53,12 +63,18 @@ _INTF_NO_SLASH = {"port-channel", "portchannel", "po", "vlan", "vl", "loopback",
 
 LEVEL_WORDS = {
     1: (r"\blevel ?1\b", r"\bl1\b", r"\bbasic\b", r"\bquick\b"),
-    2: (r"\blevel ?2\b", r"\bl2\b", r"\bdeep\b", r"\bfull\b", r"\beverything\b", r"\ball checks\b"),
+    2: (r"\blevel ?2\b", r"\bl2\b", r"\bdeep\b(?![ -]?dive)"),
+    3: (r"\blevel ?3\b", r"\bl3\b", r"\bdeep[ -]?dive\b"),
 }
+# Every check (levels 1, 2 and 3). All of them are read-only.
+ALL_WORDS = (r"\ball\b(?: \w+)?\s*(?:checks?|tests?)\b", r"\beverything\b", r"\bfull\b", r"\bevery (?:check|test)\b",
+             r"\ball possible\b", r"\bcomplete\b", r"\bthorough\b")
 STOP_WORDS = {"network", "issue", "issues", "problem", "problems", "at", "in", "on", "site", "the", "a", "an", "is",
               "there", "seems", "to", "be", "check", "run", "please", "for", "with", "of", "and", "device", "devices",
               "health", "test", "tests", "down", "slow", "users", "user", "can", "you", "my", "our", "some",
-              "level", "all", "from", "outage", "complaining", "reporting", "it", "looks", "like"}
+              "level", "all", "from", "outage", "complaining", "reporting", "it", "looks", "like", "possible",
+              "everything", "full", "every", "checks", "deep", "dive", "complete", "thorough", "troubleshoot",
+              "troubleshooting", "want", "need", "i", "me", "do", "this", "that"}
 
 
 @dataclass
@@ -253,6 +269,7 @@ def parse_request(text, locations, devices):
     for level, patterns in LEVEL_WORDS.items():
         if any(re.search(pattern, lowered) for pattern in patterns):
             req.levels.append(level)
+    wants_all = any(re.search(pattern, lowered) for pattern in ALL_WORDS)
 
     if req.interfaces:
         # One interface (or a few) on a device: look at just that, now.
@@ -262,6 +279,11 @@ def parse_request(text, locations, devices):
         if not req.device_ids:
             req.error = (f"Which device is {', '.join(req.interfaces)} on? Name the device too, for example: "
                          f"check {req.interfaces[0]} on ZIN110-CORE.")
+        return req
+
+    if wants_all:
+        req.levels, req.check_ids, req.escalate = [1, 2, 3], [], False
+        req.notes.append("Running every check (levels 1, 2 and 3). All of them only read from the devices.")
         return req
 
     if not req.check_ids and not req.levels:

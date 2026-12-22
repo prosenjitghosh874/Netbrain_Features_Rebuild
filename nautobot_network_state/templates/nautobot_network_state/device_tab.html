@@ -8,7 +8,8 @@
     <div class="col-md-5">
         <div class="card mb-3">
             <div class="card-header d-flex align-items-center"><strong>Collection</strong>
-                <a class="btn btn-sm btn-primary ms-auto" href="{% url 'plugins:nautobot_network_state:health_check' %}?location={{ object.location.pk }}&devices={{ object.pk }}">Run health check</a></div>
+                <a class="btn btn-sm btn-primary ms-auto" href="{% url 'plugins:nautobot_network_state:health_check' %}?location={{ object.location.pk }}&devices={{ object.pk }}">Run health check</a>
+                <a class="btn btn-sm btn-outline-primary ms-1" href="{% url 'plugins:nautobot_network_state:health_check' %}?location={{ object.location.pk }}&devices={{ object.pk }}&levels=1&levels=2&levels=3" title="Every check, levels 1 to 3. Only show, ping and traceroute commands are sent.">Run all checks</a></div>
             <table class="table table-sm mb-0">
                 <tr><th>Last attempt</th><td>{{ status.last_attempt|placeholder }}</td></tr>
                 <tr><th>Last success</th><td>{{ status.last_success|placeholder }}</td></tr>

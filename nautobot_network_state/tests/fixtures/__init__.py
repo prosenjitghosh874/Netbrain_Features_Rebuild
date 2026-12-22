@@ -28,6 +28,22 @@ COMMAND_FILES = {
     "ping 8.8.8.8 repeat 5": "hc_ping.txt",
     "show sdwan bfd sessions": "hc_bfd.txt",
     "show platform hardware qfp active statistics drop": "hc_qfp.txt",
+    # Level 3: device deep-dive
+    "show environment all": "hc_environment.txt",
+    "show switch": "hc_show_switch.txt",
+    "show interfaces status err-disabled": "hc_errdisabled.txt",
+    "show logging | include -[0-3]-": "hc_log_serious.txt",
+    "show ip ospf neighbor": "hc_ospf.txt",
+    "show ip bgp summary": "hc_bgp_summary.txt",
+    "show ip bgp neighbors | include BGP neighbor is|Description|BGP state|Last reset|Connections established|"
+    "Local host": "hc_bgp_neighbors.txt",
+    "show ip bgp vpnv4 all neighbors | include BGP neighbor is|Description|BGP state|Last reset|"
+    "Connections established|Local host": "hc_bgp_vpn_neighbors.txt",
+    "show ip eigrp neighbors": "hc_eigrp.txt",
+    "show ntp status": "hc_ntp.txt",
+    "show power inline": "hc_poe.txt",
+    "show spanning-tree inconsistentports": "hc_stp_inconsistent.txt",
+    "show ip route 10.255.1.2": "hc_route_bgp_peer.txt",
     # Palo Alto PAN-OS
     "show arp all": "panos_show_arp_all.txt",
     "show routing route": "panos_show_routing_route.txt",

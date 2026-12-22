@@ -34,7 +34,7 @@ class _Multi(list):
 
 
 def fake_batch(unreachable=()):
-    def _run(queryset, plans, sample_seconds, read_timeout):  # pylint: disable=unused-argument
+    def _run(queryset, plans, sample_seconds, read_timeout, thresholds=None):  # pylint: disable=unused-argument
         results = {}
         for device in queryset:
             if device.name in unreachable:
@@ -43,7 +43,8 @@ def fake_batch(unreachable=()):
             host = SimpleNamespace(name=device.name, platform=device.platform.network_driver,
                                    get_connection=lambda *a, **k: SampledConnection())
             task = SimpleNamespace(host=host, nornir=SimpleNamespace(config=None))
-            results[device.name] = _Multi(run_device_commands(task, plans, sample_seconds=0.01))
+            results[device.name] = _Multi(run_device_commands(task, plans, sample_seconds=0.01,
+                                                                 thresholds=thresholds))
         return results
     return _run
 
