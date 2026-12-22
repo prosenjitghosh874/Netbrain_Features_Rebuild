@@ -9,6 +9,7 @@ from django.db.models import Q
 from django.utils import timezone
 
 from ..models import DeviceCollectionStatus, HealthCheckResult, StateSnapshot
+from ..sshutil import error_summary, first_line
 from .checks import ALERT, CHECKS_BY_ID, DEFAULT_THRESHOLDS, SKIPPED, DeviceContext, plan_commands, sort_findings
 
 logger = logging.getLogger(__name__)
@@ -159,18 +160,21 @@ def execute(run, devices, checks, logger, batch_size=100, read_timeout=120):
             multi = results.get(device.name)
             if multi is None or multi.failed or not isinstance(multi[0].result, dict):
                 if multi is not None and multi[0].exception is not None:
-                    error = f"{type(multi[0].exception).__name__}: {multi[0].exception}"
+                    error = error_summary(multi[0].exception, limit=2000)
                 elif multi is not None:
                     error = str(multi[0].result)
                 else:
                     error = "device was not run"
                 status = DeviceCollectionStatus.objects.filter(device=device).first()
-                details = [error.strip().splitlines()[0][:500] if error.strip() else "unknown error"]
+                details = [first_line(error)[:500] or "unknown error"]
                 if status and status.last_success:
                     details.append(f"Last successful collection: {status.last_success:%Y-%m-%d %H:%M}")
+                login = not error.startswith("No command worked")
+                message = ("Could not log in to the device over SSH." if login
+                           else "Logged in, but the device did not answer the health check commands.")
                 row = {"check": "reachability", "status": ALERT, "details": details, "metrics": {},
-                       "message": "Could not log in to the device over SSH."}
-                logger.warning("Health check could not log in: %s", details[0], extra={"object": device})
+                       "message": message}
+                logger.warning("%s %s", message, details[0], extra={"object": device})
                 _store(run, device, None, [row])
                 findings.append(dict(row, device=device.name))
                 continue
@@ -186,7 +190,10 @@ def execute(run, devices, checks, logger, batch_size=100, read_timeout=120):
                 wan_interfaces=wan_circuits(device) if any(c.id == "wan_bandwidth" for c in checks) else {},
                 history=history_as_of(device, thresholds["changes_lookback_hours"])
                 if any(c.needs_history for c in checks) else {},
+                errors=data.get("errors") or {},
             )
+            for command, message in ctx.errors.items():
+                logger.warning("Command failed: %s", message, extra={"object": device})
             for check in checks:
                 rows = sort_findings(check.run(ctx))
                 _store(run, device, check, rows)

@@ -86,6 +86,7 @@ class DeviceContext:
     previous: dict = field(default_factory=dict)  # check id -> {"metrics": {...}, "age": timedelta}
     wan_interfaces: dict = field(default_factory=dict)  # interface name -> commit rate kbps or None
     history: dict = field(default_factory=dict)  # data type -> {"rows": [...], "captured_at": datetime}
+    errors: dict = field(default_factory=dict)  # command -> why it failed (timeout, session lost)
 
     def out(self, command):
         return self.outputs.get(command, "")
@@ -121,6 +122,10 @@ class Check:
     def run(self, ctx):
         if ctx.platform not in self.platforms:
             return [finding(self.id, SKIPPED, f"Not built for platform {ctx.platform or 'unknown'} yet.")]
+        failed = [c for c in self.commands_for(ctx.platform, ctx.thresholds) if c in ctx.errors]
+        if failed:
+            return [finding(self.id, WARNING, f"Could not run '{failed[0]}', so this check was not evaluated.",
+                            details=[ctx.errors[c] for c in failed])]
         missing = [c for c in self.commands_for(ctx.platform, ctx.thresholds) if ctx.unsupported(c)]
         if missing and len(missing) == len(self.commands_for(ctx.platform, ctx.thresholds)):
             return [finding(self.id, SKIPPED, f"Device does not support '{missing[0]}'.")]

@@ -144,7 +144,7 @@ The page shows the config date on every hit.
 ## Install on Nautobot Cloud
 
 1. Build the package (or download it from the pull request / release): `python -m build --sdist` gives
-   `dist/nautobot_network_state-0.4.2.tar.gz`.
+   `dist/nautobot_network_state-0.4.3.tar.gz`.
 2. In the Nautobot Cloud console open the instance, **Apps > Install Apps > Custom > Uploaded Package**, and drop in
    the `.tar.gz`. Module name: `nautobot_network_state`.
 3. In **Configure App** you can leave everything empty to use the defaults, or paste for example:
@@ -164,8 +164,11 @@ The page shows the config date on every hit.
    disabled).
 2. Run *Collect Network State* on one pilot location. Devices are picked when they have a platform with network
    driver `cisco_ios`, `cisco_xe`, `cisco_nxos` or `paloalto_panos`, a primary IP, and status Active (tick *Include inactive* to widen).
-3. Check the Job log: every device that failed is listed with its error, and *Apps > Network State > Collection
-   Status* shows last attempt, last success and last error per device.
+3. Check the Job log: every device you picked that was left out is listed with the reason (no primary IP,
+   unsupported platform driver, status not Active, ...). Every device that failed is listed with its error, and a
+   command that timed out is named with its platform; the other commands on that device are still stored
+   (from 0.4.3). *Apps > Network State > Collection Status* shows last attempt, last success and last error per
+   device.
 4. Exit check from the design: look up a host you know in **Host Lookup** and compare the switch and port with
    NetBrain.
 5. Run *Index Config IPs* once to index all Golden Config backups (no device access), then try **Config IP Search**.

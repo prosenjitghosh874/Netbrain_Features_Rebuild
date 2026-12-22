@@ -9,6 +9,7 @@ from nornir.core.task import Result, Task
 from nautobot_plugin_nornir.constants import NORNIR_SETTINGS
 from nautobot_plugin_nornir.plugins.inventory.nautobot_orm import NautobotORMInventory
 
+from ..sshutil import error_summary, resync, send
 from .profiles import NORMALIZERS, TEXT_TYPES, get_profile, parse, normalize_arp
 
 InventoryPluginRegister.register("nautobot-inventory", NautobotORMInventory)
@@ -34,56 +35,90 @@ def clean_config(text):
 def collect_device(task: Task, data_types, collect_vrf_arp=True, read_timeout=120) -> Result:
     """Nornir task: run the show commands for one device and return parsed, normalized data.
 
-    Result.result is {"data": {data_type: rows or text}, "skipped": {data_type: reason}}.
+    Result.result is {"data": {data_type: rows or text}, "skipped": {data_type: reason},
+    "errors": {data_type: message}}. A command that times out or fails only loses its own data type; the device
+    fails as a whole only when nothing could be collected.
     """
-    profile = get_profile(task.host.platform)
+    platform = task.host.platform
+    profile = get_profile(platform)
     if not profile:
-        return Result(host=task.host, failed=True, result=f"Platform {task.host.platform!r} is not supported")
-    ntc_platform = profile["ntc_platform"]
-    conn = task.host.get_connection("netmiko", task.nornir.config)
-    data, skipped = {}, {}
+        return Result(host=task.host, failed=True, result=f"Platform {platform!r} is not supported")
+    try:
+        conn = task.host.get_connection("netmiko", task.nornir.config)
+    except Exception as err:  # pylint: disable=broad-except
+        address = getattr(task.host, "hostname", None) or task.host.name
+        return Result(host=task.host, failed=True,
+                      result=f"Could not open SSH to {address} ({platform}): {error_summary(err)}")
+    data, skipped, errors = {}, {}, {}
 
-    for data_type in data_types:
+    for position, data_type in enumerate(data_types):
         command = profile["commands"].get(data_type)
         if not command:
             skipped[data_type] = "no command for this platform"
             continue
-        output = conn.send_command(command, read_timeout=read_timeout)
-        if _CLI_ERROR.search(output or ""):
-            skipped[data_type] = f"'{command}' not supported on this device"
-            continue
-        if data_type == "lldp" and _NOT_RUNNING.search(output or ""):
-            skipped[data_type] = "LLDP is not enabled on this device"
-            continue
-        if data_type in TEXT_TYPES:
-            data[data_type] = clean_config(output)
-            continue
-        kwargs = ({"raw_names": True} if profile.get("raw_interface_names") and data_type in ("arp", "routes", "lldp")
-                  else {})
-        if data_type == "lldp":
-            # LLDP is extra: a reply the template cannot read must not fail the rest of the device's collection.
+        output, error = send(conn, command, read_timeout, platform)
+        if error is None:
             try:
-                parsed = parse(ntc_platform, command, output)
+                rows = _collect_one(conn, profile, data_type, command, output, collect_vrf_arp, read_timeout,
+                                    platform, skipped, errors)
             except Exception as err:  # pylint: disable=broad-except
-                skipped[data_type] = f"could not parse '{command}': {err}"
+                if data_type == "lldp":  # LLDP is extra: an unreadable reply is a skip, not an error
+                    skipped[data_type] = f"could not parse '{command}': {err}"
+                else:
+                    errors[data_type] = (f"could not read the output of '{command}' on {platform}: "
+                                         f"{error_summary(err)}")
                 continue
-        else:
-            parsed = parse(ntc_platform, command, output)
-        rows = NORMALIZERS[data_type](parsed, **kwargs)
-        if data_type == "arp" and collect_vrf_arp and profile.get("vrf_list"):
-            vrf_output = conn.send_command(profile["vrf_list"], read_timeout=read_timeout)
-            if not _CLI_ERROR.search(vrf_output or ""):
-                for vrf_row in parse(ntc_platform, profile["vrf_list"], vrf_output):
-                    vrf = vrf_row.get("name")
-                    if not vrf:
-                        continue
-                    vrf_command = profile["vrf_arp"].format(vrf=vrf)
-                    vrf_arp = conn.send_command(vrf_command, read_timeout=read_timeout)
-                    if not _CLI_ERROR.search(vrf_arp or ""):
-                        rows.extend(normalize_arp(parse(ntc_platform, "show ip arp", vrf_arp), vrf=vrf))
-        data[data_type] = rows
+            if rows is not None:
+                data[data_type] = rows
+            continue
+        errors[data_type] = error
+        if not resync(conn):
+            for later in data_types[position + 1:]:
+                if profile["commands"].get(later):
+                    errors[later] = f"not run: the SSH session stopped responding after '{command}'"
+            break
 
-    return Result(host=task.host, result={"data": data, "skipped": skipped})
+    if not data and errors:
+        return Result(host=task.host, failed=True,
+                      result="Nothing collected. " + " | ".join(f"{k}: {v}" for k, v in errors.items()))
+    return Result(host=task.host, result={"data": data, "skipped": skipped, "errors": errors})
+
+
+def _collect_one(conn, profile, data_type, command, output, collect_vrf_arp, read_timeout, platform, skipped,
+                 errors):
+    """Parse one command's output. Returns rows / text, or None when the data type is skipped."""
+    ntc_platform = profile["ntc_platform"]
+    if _CLI_ERROR.search(output or ""):
+        skipped[data_type] = f"'{command}' not supported on this device"
+        return None
+    if data_type == "lldp" and _NOT_RUNNING.search(output or ""):
+        skipped[data_type] = "LLDP is not enabled on this device"
+        return None
+    if data_type in TEXT_TYPES:
+        return clean_config(output)
+    kwargs = ({"raw_names": True} if profile.get("raw_interface_names") and data_type in ("arp", "routes", "lldp")
+              else {})
+    rows = NORMALIZERS[data_type](parse(ntc_platform, command, output), **kwargs)
+    if data_type == "arp" and collect_vrf_arp and profile.get("vrf_list"):
+        vrf_output, error = send(conn, profile["vrf_list"], read_timeout, platform)
+        if error:
+            errors["arp_vrf"] = error
+            resync(conn)
+        elif not _CLI_ERROR.search(vrf_output or ""):
+            for vrf_row in parse(ntc_platform, profile["vrf_list"], vrf_output):
+                vrf = vrf_row.get("name")
+                if not vrf:
+                    continue
+                vrf_command = profile["vrf_arp"].format(vrf=vrf)
+                vrf_arp, error = send(conn, vrf_command, read_timeout, platform)
+                if error:
+                    errors[f"arp_vrf_{vrf}"] = error
+                    if not resync(conn):
+                        break
+                    continue
+                if not _CLI_ERROR.search(vrf_arp or ""):
+                    rows.extend(normalize_arp(parse(ntc_platform, "show ip arp", vrf_arp), vrf=vrf))
+    return rows
 
 
 def run_batch(queryset, data_types, collect_vrf_arp, read_timeout):

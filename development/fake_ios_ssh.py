@@ -1,9 +1,13 @@
 """A tiny SSH server that answers like a Cisco IOS switch, using the test fixtures.
 
 Used to check the real Nornir + Netmiko path locally:  python development/fake_ios_ssh.py 2222
+Set FAKE_SLOW_COMMAND="show mac address-table" (and FAKE_SLOW_SECONDS, default 30) to make one command answer late,
+to try what a read timeout does.
 """
 
+import os
 import socket
+import time
 import sys
 import threading
 from pathlib import Path
@@ -64,6 +68,8 @@ def handle(client):
                 output = EXTRA[command]
             else:
                 output = "                   ^\n% Invalid input detected at '^' marker.\n"
+            if command == os.environ.get("FAKE_SLOW_COMMAND"):
+                time.sleep(float(os.environ.get("FAKE_SLOW_SECONDS", "30")))
             reply = command + "\n" + output
             chan.send(reply.replace("\n", "\r\n").encode() + b"\r\n" + PROMPT)
 

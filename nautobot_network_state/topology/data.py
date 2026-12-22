@@ -11,6 +11,7 @@ from django.utils import timezone
 from nautobot.dcim.models import Device, Interface
 
 from ..models import DeviceCollectionStatus, StateSnapshot
+from ..sshutil import first_line
 from .graph import NeighborResolver, build_graph, compare_graphs, port_key
 from .layout import layout
 
@@ -293,7 +294,7 @@ def build_map(user, scope_ids, as_of=None, compare_to=None, include_endpoints=Fa
             "collected_at": fresh["confirmed"].isoformat() if fresh else "",
             "stale": bool(fresh and reference - fresh["confirmed"] > stale_after),
             "never_collected": device_id in scope_ids and not fresh,
-            "last_error": (status.get("last_error") or "").splitlines()[0][:300] if status.get("last_error") else "",
+            "last_error": first_line(status.get("last_error"))[:300],
             "highlight": highlight is not None and device_id == highlight,
         }
         devices[str(device_id)] = info

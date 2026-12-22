@@ -40,7 +40,8 @@ def fake_batch(unreachable=()):
             if device.name in unreachable:
                 results[device.name] = _Multi(None, TimeoutError("TCP connection to device failed."))
                 continue
-            host = SimpleNamespace(name=device.name, get_connection=lambda *a, **k: SampledConnection())
+            host = SimpleNamespace(name=device.name, platform=device.platform.network_driver,
+                                   get_connection=lambda *a, **k: SampledConnection())
             task = SimpleNamespace(host=host, nornir=SimpleNamespace(config=None))
             results[device.name] = _Multi(run_device_commands(task, plans, sample_seconds=0.01))
         return results
