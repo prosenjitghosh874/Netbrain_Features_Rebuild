@@ -144,7 +144,7 @@ The page shows the config date on every hit.
 ## Install on Nautobot Cloud
 
 1. Build the package (or download it from the pull request / release): `python -m build --sdist` gives
-   `dist/nautobot_network_state-0.4.1.tar.gz`.
+   `dist/nautobot_network_state-0.4.2.tar.gz`.
 2. In the Nautobot Cloud console open the instance, **Apps > Install Apps > Custom > Uploaded Package**, and drop in
    the `.tar.gz`. Module name: `nautobot_network_state`.
 3. In **Configure App** you can leave everything empty to use the defaults, or paste for example:

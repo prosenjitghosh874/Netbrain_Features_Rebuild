@@ -1,5 +1,6 @@
 """Database side of the Site Health Check: plan commands, run Nornir in batches, evaluate checks, store results."""
 
+import logging
 from datetime import timedelta
 
 from django.conf import settings
@@ -9,6 +10,8 @@ from django.utils import timezone
 
 from ..models import DeviceCollectionStatus, HealthCheckResult, StateSnapshot
 from .checks import ALERT, CHECKS_BY_ID, DEFAULT_THRESHOLDS, SKIPPED, DeviceContext, plan_commands, sort_findings
+
+logger = logging.getLogger(__name__)
 
 SUPPORTED = ("cisco_ios", "cisco_xe", "cisco_nxos")
 
@@ -21,7 +24,54 @@ def health_settings():
 
 
 def wan_circuits(device):
-    """{interface name: commit rate kbps or None} for interfaces cabled to a circuit in Nautobot."""
+    """{interface name: commit rate kbps or None} for interfaces cabled to a circuit in Nautobot.
+
+    A failure here never stops the health check: the WAN check falls back to interface descriptions.
+    """
+    from nautobot.circuits.models import CircuitTermination  # pylint: disable=import-outside-toplevel
+
+    try:
+        links = _circuit_links(device)
+    except Exception:  # pylint: disable=broad-except
+        logger.warning("Could not read circuit cables for %s; WAN interfaces are taken from descriptions", device,
+                       exc_info=True)
+        return {}
+    result = {}
+    for term in CircuitTermination.objects.filter(pk__in=links).select_related("circuit"):
+        result[links[term.pk]] = term.circuit.commit_rate or term.port_speed or None
+    return result
+
+
+def _circuit_links(device):
+    """{circuit termination pk: interface name} for this device's interfaces cabled straight to a circuit.
+
+    Nautobot 3.2+ keeps cable ends in the CableToCableTermination table (the old termination_a / termination_b
+    columns are gone, and not every 3.2 build accepts them as legacy lookups), so read that table when it exists.
+    """
+    try:
+        from nautobot.dcim.models.cables import CableToCableTermination  # pylint: disable=import-outside-toplevel
+    except ImportError:
+        return _circuit_links_legacy(device)
+    ends = list(CableToCableTermination.objects.filter(interface__device=device).values(
+        "cable_id", "cable_end", "interface__name"))
+    if not ends:
+        return {}
+    by_cable = {}
+    for row in ends:
+        by_cable.setdefault(row["cable_id"], []).append(row)
+    links = {}
+    for row in CableToCableTermination.objects.filter(
+        cable_id__in=list(by_cable), circuit_termination__isnull=False
+    ).values("cable_id", "cable_end", "circuit_termination_id"):
+        for end in by_cable[row["cable_id"]]:
+            if end["cable_end"] != row["cable_end"]:
+                links[row["circuit_termination_id"]] = end["interface__name"]
+                break
+    return links
+
+
+def _circuit_links_legacy(device):
+    """Same as _circuit_links for Nautobot releases whose Cable model still has termination_a / termination_b."""
     from nautobot.circuits.models import CircuitTermination  # pylint: disable=import-outside-toplevel
     from nautobot.dcim.models import Cable, Interface  # pylint: disable=import-outside-toplevel
 
@@ -40,10 +90,7 @@ def wan_circuits(device):
             links[cable.termination_b_id] = interfaces[cable.termination_a_id]
         elif cable.termination_b_type_id == intf_ct.pk and cable.termination_a_type_id == term_ct.pk:
             links[cable.termination_a_id] = interfaces[cable.termination_b_id]
-    result = {}
-    for term in CircuitTermination.objects.filter(pk__in=links).select_related("circuit"):
-        result[links[term.pk]] = term.circuit.commit_rate or term.port_speed or None
-    return result
+    return links
 
 
 def history_as_of(device, hours):

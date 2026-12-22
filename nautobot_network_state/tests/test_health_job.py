@@ -162,3 +162,50 @@ class HealthCheckViewsTest(TestCase):
         self.assertContains(response, "[ALERT] AZ93-CORE - VLAN0020")
         self.assertContains(response, "[OK] AZ93-CORE - Not rebooted")
         self.assertContains(response, "Copy for Google Chat")
+
+
+class WanCircuitsTest(TestCase):
+    """WAN interfaces come from cables to circuits, read without the legacy Cable.termination_a lookups."""
+
+    def setUp(self):
+        super().setUp()
+        from django.contrib.contenttypes.models import ContentType  # pylint: disable=import-outside-toplevel
+        from nautobot.circuits.models import Circuit, CircuitTermination, CircuitType, Provider  # pylint: disable=import-outside-toplevel
+        from nautobot.dcim.models import Cable, Interface  # pylint: disable=import-outside-toplevel
+        from nautobot.extras.models import Status  # pylint: disable=import-outside-toplevel
+
+        self.edge = make_device("ZIN110-CEDGE", driver="cisco_xe", with_interfaces=False)
+        status = Status.objects.get(name="Active")
+        for model in (Cable, CircuitTermination, Circuit):
+            status.content_types.add(ContentType.objects.get_for_model(model))
+        wan = Interface.objects.create(device=self.edge, name="GigabitEthernet0/0/0", type="1000base-t", status=status)
+        lan = Interface.objects.create(device=self.edge, name="GigabitEthernet0/0/1", type="1000base-t", status=status)
+        other = make_device("ZIN110-ACCESS", with_interfaces=False)
+        uplink = Interface.objects.create(device=other, name="GigabitEthernet1/0/48", type="1000base-t", status=status)
+        circuit = Circuit.objects.create(cid="CID-ZIN110", provider=Provider.objects.create(name="Lumen"),
+                                         circuit_type=CircuitType.objects.create(name="Internet"), status=status,
+                                         commit_rate=50000)
+        term = CircuitTermination.objects.create(circuit=circuit, term_side="A", location=self.edge.location)
+        Cable.objects.create(termination_a=term, termination_b=wan, status=status)
+        Cable.objects.create(termination_a=lan, termination_b=uplink, status=status)
+
+    def test_circuit_found(self):
+        from nautobot_network_state.health.engine import wan_circuits  # pylint: disable=import-outside-toplevel
+
+        self.assertEqual(wan_circuits(self.edge), {"GigabitEthernet0/0/0": 50000})
+
+    def test_does_not_query_cable_by_termination_a(self):
+        """Nautobot Cloud 3.2.9 rejects Cable.objects.filter(termination_a_id=...) with a FieldError."""
+        from django.core.exceptions import FieldError  # pylint: disable=import-outside-toplevel
+        from nautobot.dcim.models import Cable  # pylint: disable=import-outside-toplevel
+
+        from nautobot_network_state.health.engine import wan_circuits  # pylint: disable=import-outside-toplevel
+
+        with mock.patch.object(type(Cable.objects), "filter", side_effect=FieldError("termination_a_id")):
+            self.assertEqual(wan_circuits(self.edge), {"GigabitEthernet0/0/0": 50000})
+
+    def test_lookup_error_does_not_stop_the_check(self):
+        from nautobot_network_state.health import engine  # pylint: disable=import-outside-toplevel
+
+        with mock.patch.object(engine, "_circuit_links", side_effect=RuntimeError("boom")):
+            self.assertEqual(engine.wan_circuits(self.edge), {})
