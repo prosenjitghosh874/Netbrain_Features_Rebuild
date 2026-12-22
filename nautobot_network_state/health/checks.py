@@ -87,6 +87,7 @@ class DeviceContext:
     wan_interfaces: dict = field(default_factory=dict)  # interface name -> commit rate kbps or None
     history: dict = field(default_factory=dict)  # data type -> {"rows": [...], "captured_at": datetime}
     errors: dict = field(default_factory=dict)  # command -> why it failed (timeout, session lost)
+    targets: list = field(default_factory=list)  # interface names asked about ("check Te1/1/1 on X")
 
     def out(self, command):
         return self.outputs.get(command, "")
@@ -115,6 +116,7 @@ class Check:
     commands: object = None  # callable(platform, thresholds) -> [commands]
     sampled: tuple = ()  # commands that are run twice, counter_sample_seconds apart
     needs_history: bool = False
+    on_request: bool = False  # only runs when asked for by id, never as part of a level
 
     def commands_for(self, platform, thresholds):
         return list(self.commands(platform, thresholds)) if self.commands else []
@@ -343,6 +345,84 @@ def _interface_errors(check, ctx):
     return results
 
 
+def _rate(bps):
+    if bps is None:
+        return "unknown"
+    for unit, size in (("Gbit/s", 1e9), ("Mbit/s", 1e6), ("kbit/s", 1e3)):
+        if bps >= size:
+            return f"{bps / size:.1f} {unit}"
+    return f"{bps} bit/s"
+
+
+def _interface_usage(check, ctx):
+    """One finding per interface asked about: status, in/out use against its bandwidth, errors and drops."""
+    from netutils.interface import canonical_interface_name  # pylint: disable=import-outside-toplevel
+
+    if not ctx.targets:
+        return [finding(check.id, SKIPPED, "No interface named. Type it in the request, for example: "
+                        "check Te1/1/1 on ZIN110-CORE.")]
+    first = p.parse_interfaces(ctx.out(SHOW_INTERFACES))
+    if not first:
+        return [finding(check.id, WARNING, "Could not read 'show interfaces'.")]
+    second = p.parse_interfaces(ctx.second[SHOW_INTERFACES]) if ctx.second.get(SHOW_INTERFACES) else {}
+
+    def key(name):
+        try:
+            return canonical_interface_name(name).lower()
+        except Exception:  # pylint: disable=broad-except
+            return name.lower()
+
+    by_key = {key(name): name for name in first}
+    t = ctx.thresholds
+    results, metrics = [], {}
+    for target in ctx.targets:
+        name = by_key.get(key(target))
+        if not name:
+            close = [n for n in first if key(n).endswith(key(target)[-5:])][:3]
+            results.append(finding(check.id, WARNING, f"{target} was not found on this device.",
+                                   [f"Similar names: {', '.join(close)}"] if close else []))
+            continue
+        row = second.get(name) or first[name]
+        label = name + (f" ({row['description']})" if row["description"] else "")
+        bw = row["bandwidth_kbps"]
+        details = [f"Status: {row['status']}, line protocol {row['protocol']}",
+                   f"Bandwidth: {_rate(bw * 1000) if bw else 'unknown'}",
+                   f"Input: {_rate(row['in_bps'])}", f"Output: {_rate(row['out_bps'])}",
+                   "Rates are the device's own average (load-interval, 5 minutes unless changed)."]
+        if row["status"] != "up" or row["protocol"] != "up":
+            results.append(finding(check.id, ALERT, f"{label} is {row['status']}, line protocol {row['protocol']}.",
+                                   details))
+            continue
+        pct_in = round((row["in_bps"] or 0) * 100 / (bw * 1000), 1) if bw else None
+        pct_out = round((row["out_bps"] or 0) * 100 / (bw * 1000), 1) if bw else None
+        changes = []
+        if second.get(name):
+            before = first[name]
+            changes = [(k, before.get(k) or 0, second[name].get(k) or 0) for k in _COUNTER_LABELS
+                       if (second[name].get(k) or 0) > (before.get(k) or 0)]
+        for k, old, new in changes:
+            details.append(f"{_COUNTER_LABELS[k]}: {old} to {new} in {int(ctx.sample_seconds)} seconds")
+        totals = [f"{_COUNTER_LABELS[k]} {row.get(k)}" for k in _COUNTER_LABELS if row.get(k)]
+        if totals:
+            details.append("Counters since last clear: " + ", ".join(totals))
+        peak = max(p_ for p_ in (pct_in, pct_out) if p_ is not None) if bw else None
+        status = _level(peak, t["wan_warning_pct"], t["wan_alert_pct"]) if peak is not None else INFO
+        if any(k in _ERROR_COUNTERS for k, _, _ in changes):
+            status = ALERT
+        elif changes and status == OK:
+            status = WARNING
+        usage = (f"in {_rate(row['in_bps'])} ({pct_in}%), out {_rate(row['out_bps'])} ({pct_out}%) of "
+                 f"{_rate(bw * 1000)}" if bw else f"in {_rate(row['in_bps'])}, out {_rate(row['out_bps'])}")
+        tail = ("; errors or drops increasing" if changes else
+                f"; no errors or drops in {int(ctx.sample_seconds)} seconds" if second.get(name) else "")
+        results.append(finding(check.id, status, f"{label}: {usage}{tail}.", details))
+        metrics[name] = {"in_pct": pct_in, "out_pct": pct_out, "in_bps": row["in_bps"], "out_bps": row["out_bps"]}
+    results = sort_findings(results)
+    if results:
+        results[0]["metrics"] = metrics
+    return results
+
+
 def _changes_commands(platform, _thresholds):
     return [INTF_STATUS[platform], CDP_DETAIL]
 
@@ -546,6 +626,8 @@ CHECKS = [
     Check("stp", "Spanning tree topology changes", 2, IOS_NXOS, _stp, lambda *_: [STP_DETAIL]),
     Check("flaps", "Interface flaps", 2, IOS, _flaps, _flap_commands),
     Check("internet_ping", "Internet health (ping)", 2, IOS_NXOS, _ping, lambda platform, t: [_ping_command(platform, t)]),
+    Check("interface_usage", "Interface usage, errors and drops", 1, IOS, _interface_usage,
+          lambda *_: [SHOW_INTERFACES], sampled=(SHOW_INTERFACES,), on_request=True),
 ]
 CHECKS_BY_ID = {check.id: check for check in CHECKS}
 LEVEL_CHOICES = (("1", "Level 1"), ("2", "Level 2"))
@@ -555,7 +637,7 @@ def checks_for(levels=None, check_ids=None):
     """Checks selected by level and/or explicit ids, in display order."""
     levels = {int(level) for level in (levels or [])}
     ids = set(check_ids or [])
-    return [c for c in CHECKS if c.id in ids or c.level in levels]
+    return [c for c in CHECKS if c.id in ids or (c.level in levels and not c.on_request)]
 
 
 def plan_commands(checks, platform, thresholds):

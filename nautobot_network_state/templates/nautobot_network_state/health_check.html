@@ -5,6 +5,35 @@
 {% block title %}Site Health Check{% endblock title %}
 
 {% block content %}
+{% if preview %}
+<form method="post">
+{% csrf_token %}
+<div class="card mb-3 border-primary">
+    <div class="card-header"><strong>This is what I understood</strong></div>
+    <div class="card-body">
+        <p class="mb-1 text-muted">"{{ preview.query }}"</p>
+        <table class="table table-sm mb-2" style="max-width: 900px">
+            <tr><th style="width: 160px">Site</th><td>{{ preview.location|default:"(from the devices)" }}</td></tr>
+            <tr><th>Devices</th><td>{{ preview.scope }}</td></tr>
+            {% if preview.interfaces %}<tr><th>Interfaces</th><td>{{ preview.interfaces|join:", " }}</td></tr>{% endif %}
+            <tr><th>Checks</th><td>{% for c in preview.checks %}<span class="badge bg-secondary me-1">L{{ c.level }}: {{ c.name }}</span>{% endfor %}
+                {% if preview.escalate %}<div class="small text-muted mt-1">Level 2 follows if these find an alert.</div>{% endif %}</td></tr>
+            {% if preview.notes %}<tr><th>Notes</th><td>{{ preview.notes|join:" " }}</td></tr>{% endif %}
+        </table>
+        <input type="hidden" name="query" value="{{ preview.query }}">
+        {% if preview.location %}<input type="hidden" name="location" value="{{ preview.location.pk }}">{% endif %}
+        {% for d in preview.devices %}<input type="hidden" name="devices" value="{{ d.pk }}">{% endfor %}
+        {% for level in preview.levels %}<input type="hidden" name="levels" value="{{ level }}">{% endfor %}
+        {% for c in preview.check_ids %}<input type="hidden" name="check_ids" value="{{ c }}">{% endfor %}
+        {% if preview.escalate %}<input type="hidden" name="escalate" value="on">{% endif %}
+        <input type="hidden" name="interfaces" value="{{ preview.interfaces|join:',' }}">
+        <input type="hidden" name="confirm" value="True">
+        <button type="submit" class="btn btn-primary">Run these checks</button>
+        <a class="btn btn-outline-secondary" href="?query={{ preview.query|urlencode }}">Change the request</a>
+    </div>
+</div>
+</form>
+{% endif %}
 <form method="post">
 {% csrf_token %}
 <div class="card mb-3">
@@ -22,12 +51,14 @@
         {% endif %}
         <div class="row g-2 align-items-center">
             <div class="col-md-9">{{ form.query }}</div>
-            <div class="col-auto"><button type="submit" class="btn btn-primary">Run checks</button></div>
+            <div class="col-auto"><button type="submit" class="btn btn-primary">Continue</button></div>
         </div>
         <p class="text-muted small mt-2 mb-0">
-            Name a site or a device. Add words like <em>level 2</em>, <em>wan</em>, <em>stp</em>, <em>flaps</em>,
-            <em>bfd</em>, <em>crc</em> or <em>cpu</em> to run just those checks. Without them, Level 1 runs and
-            Level 2 follows automatically if Level 1 finds an alert.
+            Name a site or a device (spaces and small typos are fine: <em>zin 110</em>, <em>zin110 cor</em>).
+            Describe the problem (<em>wifi slow</em>, <em>internet down</em>, <em>phones choppy</em>) and the checks
+            that fit run, or name checks (<em>level 2</em>, <em>wan</em>, <em>stp</em>, <em>flaps</em>, <em>bfd</em>,
+            <em>crc</em>, <em>cpu</em>). Name an interface to look at just that one:
+            <em>check Te1/1/1 on ZIN110-CORE</em>. You see what was understood before anything runs.
         </p>
     </div>
 </div>

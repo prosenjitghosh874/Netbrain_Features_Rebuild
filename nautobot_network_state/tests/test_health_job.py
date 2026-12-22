@@ -119,14 +119,20 @@ class HealthCheckViewsTest(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Or pick a site and devices")
 
-    def test_text_request_starts_a_run(self):
+    def test_text_request_shows_what_was_understood_then_runs(self):
         from nautobot.extras.models import Job as JobModel  # pylint: disable=import-outside-toplevel
 
         JobModel.objects.filter(job_class_name="SiteHealthCheck").update(enabled=True)
+        url = reverse("plugins:nautobot_network_state:health_check")
+        response = self.client.post(url, {"query": "network issue at HQ"})
+        self.assertContains(response, "This is what I understood")
+        self.assertContains(response, "every device at HQ")
+        self.assertFalse(HealthCheckRun.objects.exists())
         with mock.patch("nautobot_network_state.views.JobResult.enqueue_job") as enqueue:
             enqueue.return_value = None
-            response = self.client.post(reverse("plugins:nautobot_network_state:health_check"),
-                                        {"query": "network issue at HQ"})
+            response = self.client.post(url, {"query": "network issue at HQ", "location": self.device.location.pk,
+                                              "levels": ["1"], "escalate": "on", "interfaces": "",
+                                              "confirm": "True"})
         run = HealthCheckRun.objects.get()
         self.assertRedirects(response, run.get_absolute_url(), fetch_redirect_response=False)
         self.assertEqual(run.location, self.device.location)
@@ -134,6 +140,22 @@ class HealthCheckViewsTest(TestCase):
         self.assertTrue(run.escalate)
         kwargs = enqueue.call_args.kwargs["job_kwargs"]
         self.assertEqual(kwargs["run_id"], str(run.pk))
+
+    def test_interface_request(self):
+        from nautobot.extras.models import Job as JobModel  # pylint: disable=import-outside-toplevel
+
+        JobModel.objects.filter(job_class_name="SiteHealthCheck").update(enabled=True)
+        url = reverse("plugins:nautobot_network_state:health_check")
+        response = self.client.post(url, {"query": "check utilization of Te1/1/1 on az93 core"})
+        self.assertContains(response, "TenGigabitEthernet1/1/1")
+        self.assertContains(response, "Interface usage, errors and drops")
+        with mock.patch("nautobot_network_state.views.JobResult.enqueue_job", return_value=None):
+            self.client.post(url, {"query": "x", "devices": [self.device.pk], "check_ids": ["interface_usage"],
+                                   "interfaces": "TenGigabitEthernet1/1/1", "confirm": "True"})
+        run = HealthCheckRun.objects.get()
+        self.assertEqual(run.interfaces, ["TenGigabitEthernet1/1/1"])
+        self.assertEqual(run.check_ids, ["interface_usage"])
+        self.assertFalse(run.escalate)
 
     def test_unknown_site_shows_message(self):
         response = self.client.post(reverse("plugins:nautobot_network_state:health_check"),

@@ -191,6 +191,7 @@ def execute(run, devices, checks, logger, batch_size=100, read_timeout=120):
                 history=history_as_of(device, thresholds["changes_lookback_hours"])
                 if any(c.needs_history for c in checks) else {},
                 errors=data.get("errors") or {},
+                targets=list(getattr(run, "interfaces", None) or []),
             )
             for command, message in ctx.errors.items():
                 logger.warning("Command failed: %s", message, extra={"object": device})

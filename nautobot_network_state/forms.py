@@ -39,6 +39,9 @@ class HealthCheckForm(BootstrapMixin, forms.Form):
         widget=forms.CheckboxSelectMultiple,
     )
     escalate = forms.BooleanField(required=False, initial=True, label="Run Level 2 if Level 1 finds an alert")
+    # Filled from the "I understood" step of a typed request.
+    interfaces = forms.CharField(required=False, widget=forms.HiddenInput)
+    confirm = forms.BooleanField(required=False, widget=forms.HiddenInput)
 
 
 class OneIPFilterForm(NautobotFilterForm):

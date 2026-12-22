@@ -201,6 +201,8 @@ class HealthCheckRun(BaseModel):
                                      help_text="Devices asked for. Empty means every device at the site.")
     levels = models.JSONField(default=list, blank=True)
     check_ids = models.JSONField(default=list, blank=True)
+    interfaces = models.JSONField(default=list, blank=True,
+                                  help_text="Interfaces asked about, for the interface usage check.")
     escalate = models.BooleanField(default=True, help_text="Run Level 2 when Level 1 finds an alert.")
     escalated = models.BooleanField(default=False)
     requested_by = models.CharField(max_length=150, blank=True)

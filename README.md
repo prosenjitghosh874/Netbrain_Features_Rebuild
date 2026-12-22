@@ -38,10 +38,24 @@ Replaces the NetBrain troubleshooting chatbot. Everything it runs on devices is 
 ping. It logs in with the same Nornir credentials as the collector and Golden Config.
 
 **Starting a check.** Type what is going on, for example *network issue at AZ93*, *level 2 at AZ93*, *check STP on
-AZ93-CORE* or *CRC errors at AZ93*. It finds the site (or device) by name. Words such as *wan*, *stp*, *flaps*,
-*bfd*, *qfp*, *crc*, *cpu*, *reboot*, *config*, *ping* run just those checks. Without them, Level 1 runs and Level 2
-follows automatically when Level 1 finds an alert. Or pick a site, optionally devices, and the levels from the lists.
-A device's Network State tab has a *Run health check* button. Nothing is sent to an outside service.
+AZ93-CORE* or *CRC errors at AZ93*. From 0.5.0 the text box is more forgiving, still with no AI and nothing sent to
+an outside service:
+
+- Site and device names may have spaces, dashes or a small typo: *zin 110*, *zin110 cor*, *az93-acess*, *zin11O*.
+  When two names are equally close it asks instead of guessing.
+- Symptoms pick the checks that can explain them: *wifi slow*, *internet down*, *phones choppy*, *packet loss*,
+  *printer not working*. Level 2 follows if those find an alert.
+- Words such as *wan*, *stp*, *flaps*, *bfd*, *qfp*, *crc*, *cpu*, *reboot*, *config*, *ping* run just those checks
+  (small typos are fine: *spaning tree*). Without check words or symptoms, Level 1 runs and Level 2 follows when
+  Level 1 finds an alert.
+- Name an interface and a device to look at just that interface: *check utilization of Te1/1/1 on ZIN110-CORE*,
+  *check Po101 and Gi1/0/48 on zin110 core*. It shows in/out use against the interface bandwidth, status, and
+  errors or drops going up during the 30 s sample.
+- Before anything runs, the page shows what it understood (site, devices, interfaces, checks, any guesses), with
+  *Run these checks* and *Change the request*.
+
+Or pick a site, optionally devices, and the levels from the lists. A device's Network State tab has a *Run health
+check* button.
 
 | Level | Check | How | Alert when |
 |---|---|---|---|
@@ -56,6 +70,7 @@ A device's Network State tab has a *Run health check* button. Nothing is sent to
 | 2 | Spanning tree | `show spanning-tree detail \| include ...` | A topology change in the last 24 h, with the port it came from. (NetBrain alerted on changes from weeks ago.) |
 | 2 | Interface flaps | `show logging \| include UPDOWN` | An interface went down 3 or more times in 12 h (1 or 2 is a warning). |
 | 2 | Internet ping | `ping 8.8.8.8 repeat 5` | No replies is an alert; loss or RTT over 150 ms a warning. |
+| on request | Interface usage | `show interfaces`, twice | Only for interfaces named in the request. Down is an alert; use 70 / 90 % of the interface bandwidth (either direction) a warning / alert; errors going up an alert, drops a warning. |
 
 Devices that cannot be reached over SSH show as an alert with the error and the last successful collection.
 Palo Alto firewalls are listed as "not built yet" for now.
@@ -151,7 +166,7 @@ The page shows the config date on every hit.
 ## Install on Nautobot Cloud
 
 1. Build the package (or download it from the pull request / release): `python -m build --sdist` gives
-   `dist/nautobot_network_state-0.4.7.tar.gz`.
+   `dist/nautobot_network_state-0.5.0.tar.gz`.
 2. In the Nautobot Cloud console open the instance, **Apps > Install Apps > Custom > Uploaded Package**, and drop in
    the `.tar.gz`. Module name: `nautobot_network_state`.
 3. In **Configure App** you can leave everything empty to use the defaults, or paste for example:

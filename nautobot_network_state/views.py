@@ -283,6 +283,7 @@ class HealthCheckView(PermissionRequiredMixin, View):
         location, devices = data.get("location"), list(data.get("devices") or [])
         levels = [int(v) for v in data.get("levels") or []]
         check_ids, escalate, query = list(data.get("check_ids") or []), data.get("escalate", False), data["query"]
+        interfaces = [i.strip() for i in (data.get("interfaces") or "").split(",") if i.strip()]
         note = ""
         if not location and not devices:
             if not query:
@@ -293,7 +294,7 @@ class HealthCheckView(PermissionRequiredMixin, View):
                 list(Location.objects.restrict(request.user, "view").values_list("pk", "name")),
                 list(Device.objects.restrict(request.user, "view").values_list("pk", "name", "location_id")),
             )
-            if not req.resolved or (req.candidates and not req.device_ids and len(req.candidates) > 1):
+            if req.error or not req.resolved or (req.candidates and not req.device_ids and len(req.candidates) > 1):
                 return render(request, self.template_name,
                               self._context(request, form, intent_error=req.error or "More than one site matches.",
                                             candidates=req.candidates))
@@ -301,10 +302,14 @@ class HealthCheckView(PermissionRequiredMixin, View):
             devices = list(Device.objects.filter(pk__in=req.device_ids))
             if not location and devices:
                 location = devices[0].location
-            levels, check_ids, escalate = req.levels, req.check_ids, req.escalate
-            picked = [c.name for c in checks_for(levels, check_ids)]
-            note = (f"Understood: {'devices ' + ', '.join(req.device_names) if req.device_names else 'site ' + str(location)}"
-                    f", checks: {', '.join(picked)}{' (Level 2 follows if Level 1 alerts)' if escalate else ''}.")
+            # Show what was understood; the person runs it from there (or changes the text).
+            picked = checks_for(req.levels or ([] if req.check_ids else [1]), req.check_ids)
+            return render(request, self.template_name, self._context(request, form, preview={
+                "query": query, "location": location, "devices": devices, "interfaces": req.interfaces,
+                "checks": picked, "levels": req.levels, "check_ids": req.check_ids, "escalate": req.escalate,
+                "notes": req.notes,
+                "scope": (", ".join(d.name for d in devices) if devices else f"every device at {location}"),
+            }))
         if not levels and not check_ids:
             levels = [1]
 
@@ -316,7 +321,7 @@ class HealthCheckView(PermissionRequiredMixin, View):
             return redirect("plugins:nautobot_network_state:health_check")
         run = models.HealthCheckRun.objects.create(
             query=query or "", location=location, levels=levels, check_ids=check_ids, escalate=escalate,
-            requested_by=request.user.get_username(),
+            interfaces=interfaces, requested_by=request.user.get_username(),
         )
         if devices:
             run.devices.set(devices)
