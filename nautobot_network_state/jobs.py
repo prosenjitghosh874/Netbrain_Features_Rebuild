@@ -116,6 +116,10 @@ class CollectNetworkState(_ScopeMixin, Job):
         description="Running config is optional: Golden Config backups are used for config search otherwise.",
     )
     update_config_index = BooleanVar(default=True, description="Re-index IPs in configs that changed.")
+    read_timeout = IntegerVar(required=False, min_value=10, max_value=1800, label="Read timeout (seconds)",
+                              description="How long to wait for each device reply, including the short waits after "
+                                          "login. Empty uses the app setting command_read_timeout (default 120). "
+                                          "Raise it for big stacks or slow links.")
 
     class Meta:
         name = "Collect Network State"
@@ -126,7 +130,7 @@ class CollectNetworkState(_ScopeMixin, Job):
 
     def run(  # pylint: disable=arguments-differ,too-many-arguments,too-many-locals
         self, *, devices=None, locations=None, roles=None, include_inactive=False, data_types=None,
-        update_config_index=True,
+        update_config_index=True, read_timeout=None,
     ):
         from .collector.runner import run_batch  # pylint: disable=import-outside-toplevel
         from .collector.store import save_snapshot, update_arp_entries, update_host_locations  # pylint: disable=import-outside-toplevel
@@ -158,7 +162,7 @@ class CollectNetworkState(_ScopeMixin, Job):
                     Device.objects.filter(pk__in=[d.pk for d in batch]),
                     data_types,
                     cfg["collect_vrf_arp"],
-                    cfg["command_read_timeout"],
+                    int(read_timeout or cfg["command_read_timeout"]),
                 )
             except Exception as err:  # pylint: disable=broad-except
                 self.logger.error("Batch %d failed to start: %s", start // batch_size + 1, err)

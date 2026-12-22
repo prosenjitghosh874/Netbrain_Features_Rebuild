@@ -114,3 +114,11 @@ class ExclusionReasonTest(TestCase):
         args, kwargs = logger.warning.call_args
         self.assertIn("no primary IP", args[1])
         self.assertEqual(kwargs["extra"]["object"], self.device)
+
+
+class ReadTimeoutOverrideTest(TestCase):
+    def test_netmiko_internal_waits_follow_the_job_timeout(self):
+        conn = FakeConnection()
+        conn.read_timeout_override = None
+        collect_device(fake_task(conn), ["arp"], collect_vrf_arp=False, read_timeout=300)
+        self.assertEqual(conn.read_timeout_override, 300)

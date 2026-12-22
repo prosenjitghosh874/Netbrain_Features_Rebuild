@@ -28,6 +28,10 @@ def run_device_commands(task: Task, plans, sample_seconds=30, read_timeout=120) 
         address = getattr(task.host, "hostname", None) or task.host.name
         return Result(host=task.host, failed=True,
                       result=f"Could not open SSH to {address} ({platform}): {error_summary(err)}")
+    # Netmiko also waits 10 to 20 s on its own (command echo, prompt checks) whatever read_timeout the commands
+    # get. A slow or busy device can miss those, so they follow the job's read timeout too.
+    if hasattr(conn, "read_timeout_override"):
+        conn.read_timeout_override = read_timeout
     outputs, second, errors = {}, {}, {}
     ordered = sampled + [c for c in commands if c not in sampled]
     started = time.monotonic()

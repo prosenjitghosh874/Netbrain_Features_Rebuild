@@ -98,7 +98,7 @@ router, not as a mismatch. Devices with no CDP/LLDP data get a red dot, devices 
 no platform (patch panels, PDUs) are left off. APs, phones and hosts are hidden unless you tick *Show APs, phones
 and hosts*; then they hang under their switch.
 
-**Stacks and port-channels (from 0.4.5).** Stack members are drawn as one switch: members of a Nautobot virtual
+**Stacks and port-channels (from 0.4.6).** Stack members are drawn as one switch: members of a Nautobot virtual
 chassis fold into the master, and devices named `<name>-StackN` fold into `<name>` at the same location. The switch
 shows "stack of N" and lists its members. Links whose ports are members of the same port-channel (Nautobot
 interface *LAG*) between the same two switches are drawn as one thicker link labelled with the port-channel (Po101);
@@ -135,7 +135,7 @@ Nothing on this page touches the devices. It needs `dcim.view_device` and `view_
 | Switch Port | Newest access-port location of the MAC, as `switch.port`. |
 | Possible Switch Port | A non-trunk port with more than `max_macs_per_access_port` MACs (default 50): the host is behind it, most likely on an unmanaged switch or hub. |
 | VLAN ID | From the switch port, else from a `VlanNN` gateway interface. |
-| DNS Name | Reverse DNS (PTR). Filled by **Resolve DNS** on a row or the **Resolve DNS Names** job ("Resolve All DNS"). Set `dns_servers` to your internal DNS servers, reachable over the VPN. Without it, Nautobot Cloud's own AWS resolver answers with placeholders like `ip-10-1-2-3.ec2.internal`; from 0.4.5 those are never stored, the page warns that `dns_servers` is missing, and the job clears placeholders stored earlier. |
+| DNS Name | Reverse DNS (PTR). Filled by **Resolve DNS** on a row or the **Resolve DNS Names** job ("Resolve All DNS"). Set `dns_servers` to your internal DNS servers, reachable over the VPN. Without it, Nautobot Cloud's own AWS resolver answers with placeholders like `ip-10-1-2-3.ec2.internal`; from 0.4.6 those are never stored, the page warns that `dns_servers` is missing, and the job clears placeholders stored earlier. |
 | Gateway | `device.interface` that holds the ARP entry, e.g. `ZUK120-CORE.Vlan20`. |
 | Unknown End System | The IP is not recorded in Nautobot IPAM (NetBrain meant "not in its End System list"; this is the closest Nautobot equivalent). |
 
@@ -151,7 +151,7 @@ The page shows the config date on every hit.
 ## Install on Nautobot Cloud
 
 1. Build the package (or download it from the pull request / release): `python -m build --sdist` gives
-   `dist/nautobot_network_state-0.4.5.tar.gz`.
+   `dist/nautobot_network_state-0.4.6.tar.gz`.
 2. In the Nautobot Cloud console open the instance, **Apps > Install Apps > Custom > Uploaded Package**, and drop in
    the `.tar.gz`. Module name: `nautobot_network_state`.
 3. In **Configure App** you can leave everything empty to use the defaults, or paste for example:
@@ -174,7 +174,7 @@ The page shows the config date on every hit.
 3. Check the Job log: every device you picked that was left out is listed with the reason (no primary IP,
    unsupported platform driver, status not Active, ...). Every device that failed is listed with its error, and a
    command that timed out is named with its platform; the other commands on that device are still stored
-   (from 0.4.5). *Apps > Network State > Collection Status* shows last attempt, last success and last error per
+   (from 0.4.6). *Apps > Network State > Collection Status* shows last attempt, last success and last error per
    device.
 4. Exit check from the design: look up a host you know in **Host Lookup** and compare the switch and port with
    NetBrain.
