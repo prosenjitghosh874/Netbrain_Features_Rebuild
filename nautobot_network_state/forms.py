@@ -1,6 +1,9 @@
 """Forms for the Site Health Check page and the One-IP Table filters."""
 
+from datetime import timedelta
+
 from django import forms
+from django.utils import timezone
 from nautobot.apps.forms import (
     BootstrapMixin,
     DynamicModelChoiceField,
@@ -58,6 +61,9 @@ class OneIPFilterForm(NautobotFilterForm):
     )
 
 
+AS_OF_IS_NOW = timedelta(minutes=15)
+
+
 class TopologyMapForm(BootstrapMixin, forms.Form):
     """What to draw: a site (with its child locations) or the neighborhood of one device, now or at a past date."""
 
@@ -82,6 +88,10 @@ class TopologyMapForm(BootstrapMixin, forms.Form):
         data = super().clean()
         if data.get("location") and data.get("device"):
             raise forms.ValidationError("Pick a site or a device, not both.")
+        # "As of" now (or later, e.g. a local time read in the server's UTC zone) means the live map with cables.
+        if data.get("as_of") and data["as_of"] >= timezone.now() - AS_OF_IS_NOW:
+            data["as_of"] = None
+            data["as_of_was_now"] = True
         if data.get("as_of") and data.get("compare_to") and data["compare_to"] >= data["as_of"]:
             raise forms.ValidationError("'Compare with' must be earlier than 'As of'.")
         return data

@@ -260,7 +260,9 @@
     graph.links.forEach(function (l) {
         var st = STATE_STYLE[l.state] || STATE_STYLE.documented;
         var g = el("g", {}, linkLayer);
-        l.path = el("path", {fill: "none", stroke: st.color, "stroke-width": st.width,
+        // A port-channel with several member links is drawn thicker.
+        var width = st.width + (l.members && l.members.length > 1 ? 2 : 0);
+        l.path = el("path", {fill: "none", stroke: st.color, "stroke-width": width,
                              "stroke-dasharray": st.dash || "none", "stroke-linecap": "round"}, g);
         if (l.changed === "new") {
             l.glow = el("path", {fill: "none", stroke: "#66bb6a", "stroke-width": 9, "stroke-opacity": 0.35}, g);
@@ -467,6 +469,7 @@
         row(t, "Kind", n.kind);
         row(t, "Role", n.role); row(t, "Model", n.model); row(t, "Platform", n.platform);
         row(t, "Location", n.location); row(t, "Mgmt IP", n.mgmt_ip); row(t, "Status", n.status);
+        if (n.stack_members && n.stack_members.length) { row(t, "Stack members", n.stack_members.join(", ")); }
         if (n.type === "device") {
             row(t, "Neighbor data", n.protocols && n.protocols.length ? n.protocols.join(", ").toUpperCase() : "none collected");
             row(t, "Last confirmed", fmtDate(n.collected_at));
@@ -491,6 +494,9 @@
         row(t, "End A", a.name + " " + (l.a_port || "?"), a.url || null);
         row(t, "End B", b.name + " " + (l.b_port || "?"), b.url || null);
         row(t, "State", l.state.replace("_", " ") + (l.changed ? " (" + l.changed + ")" : ""));
+        (l.members || []).forEach(function (m) {
+            row(t, "Member", (m.a_port || "?") + " \u2194 " + (m.b_port || "?") + " (" + m.state.replace("_", " ") + ")");
+        });
         row(t, "Sources", l.sources.map(function (s) { return s.toUpperCase(); }).join(", "));
         row(t, "Reported by", l.seen_from.join(", "));
         row(t, "Matched by", (l.matched_by || []).join(", "));

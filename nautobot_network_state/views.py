@@ -385,6 +385,10 @@ class TopologyMapView(PermissionRequiredMixin, View):
             return render(request, self.template_name, context)
         graph = build_map(request.user, scope, as_of=data.get("as_of"), compare_to=data.get("compare_to"),
                           include_endpoints=data.get("endpoints", False), highlight=device.pk if device else None)
+        if data.get("as_of_was_now"):
+            graph["warnings"].insert(0, f"'As of' was now or later (dates are read in the server time zone, "
+                                        f"{timezone.get_current_timezone_name()}), so the map shows the current "
+                                        f"state, Nautobot cables included.")
         params = request.GET.copy()
         context.update({
             "graph": graph,

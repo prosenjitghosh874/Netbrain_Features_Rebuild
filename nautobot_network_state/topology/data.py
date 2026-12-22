@@ -14,6 +14,7 @@ from ..models import DeviceCollectionStatus, StateSnapshot
 from ..sshutil import first_line
 from .graph import NeighborResolver, build_graph, compare_graphs, port_key
 from .layout import layout
+from .stacks import bundle_lags, lag_map, stack_aliases
 
 logger = logging.getLogger(__name__)
 
@@ -250,14 +251,23 @@ def expand_by_hops(user, start_ids, hops, as_of=None, include_cables=True):
 def build_map(user, scope_ids, as_of=None, compare_to=None, include_endpoints=False, highlight=None):
     """Graph with layout for the devices in scope_ids, plus warnings and data freshness."""
     warnings = []
-    scope_ids = set(scope_ids)
-    observations, port_status, collected, freshness = load_neighbor_state(scope_ids, as_of)
+    # Stack members (virtual chassis, or "<name>-StackN" devices) are drawn as one switch.
+    alias = stack_aliases(scope_ids)
+    load_ids = set(scope_ids) | set(alias)
+    observations, port_status, collected, freshness = load_neighbor_state(load_ids, as_of)
     resolver = make_resolver(user, observations)
-    cables = [] if as_of is not None else load_cables(scope_ids, warnings)
+    cables = [] if as_of is not None else load_cables(load_ids, warnings)
 
     neighbor_ids = {resolver.resolve(o["neighbor"], o.get("mgmt_ip"))[0] for o in observations}
     neighbor_ids |= {c["b_device"] for c in cables if c.get("b_device")}
     neighbor_ids.discard(None)
+    alias.update(stack_aliases(neighbor_ids - set(alias)))
+    scope_ids = {alias.get(pk, pk) for pk in scope_ids}
+    neighbor_ids = {alias.get(pk, pk) for pk in neighbor_ids}
+    highlight = alias.get(highlight, highlight)
+    observations, port_status, collected, freshness = _fold_state(alias, observations, port_status, collected,
+                                                                  freshness)
+    cables = _fold_cables(alias, cables)
     rows = _device_rows(scope_ids | neighbor_ids)
     # Neighbors outside the scope: their neighbor tables tell whether a one-sided link was really missed.
     outside = set(rows) - scope_ids
@@ -266,6 +276,10 @@ def build_map(user, scope_ids, as_of=None, compare_to=None, include_endpoints=Fa
         port_status.update(out_status)
         for device_id, protocols in out_collected.items():
             collected.setdefault(device_id, set()).update(protocols)
+    stack_names = {}
+    if alias:
+        for pk, name in Device.objects.filter(pk__in=list(alias)).values_list("pk", "name"):
+            stack_names.setdefault(alias[pk], []).append(name)
 
     statuses = {row["device_id"]: row for row in DeviceCollectionStatus.objects.filter(
         device_id__in=list(scope_ids)).values("device_id", "last_success", "last_error")}
@@ -297,6 +311,10 @@ def build_map(user, scope_ids, as_of=None, compare_to=None, include_endpoints=Fa
             "last_error": first_line(status.get("last_error"))[:300],
             "highlight": highlight is not None and device_id == highlight,
         }
+        members = sorted(stack_names.get(device_id, []))
+        if members:
+            info["stack_members"] = members
+            info["model"] = f"{info['model']} \u00b7 stack of {len(members) + 1}".strip(" \u00b7")
         devices[str(device_id)] = info
 
     def as_str(value):
@@ -308,7 +326,7 @@ def build_map(user, scope_ids, as_of=None, compare_to=None, include_endpoints=Fa
         [dict(c, a_device=str(c["a_device"]), b_device=as_str(c.get("b_device"))) for c in cables],
         port_status={str(k): v for k, v in port_status.items()},
         collected={str(k): v for k, v in collected.items()},
-        resolver=_StrResolver(resolver),
+        resolver=_StrResolver(resolver, alias),
         include_endpoints=include_endpoints,
     )
 
@@ -320,7 +338,7 @@ def build_map(user, scope_ids, as_of=None, compare_to=None, include_endpoints=Fa
     graph["stats"]["not_drawn"] = sorted(n["name"] for n in skipped)
 
     if compare_to is not None:
-        earlier, collected_then = build_map_protocols_only(user, scope_ids, compare_to, include_endpoints)
+        earlier, collected_then = build_map_protocols_only(user, load_ids, compare_to, include_endpoints, alias)
         names = {pk: row["name"] for pk, row in _device_rows(set(collected) | set(collected_then)).items()}
         compare_graphs(graph, earlier,
                        reporters_now={names[pk] for pk in collected if pk in names},
@@ -328,6 +346,10 @@ def build_map(user, scope_ids, as_of=None, compare_to=None, include_endpoints=Fa
         if graph["stats"].get("not_comparable"):
             warnings.append(f"{graph['stats']['not_comparable']} link(s) are not marked new or gone because the "
                             f"devices reporting them have no CDP/LLDP data on one of the two dates.")
+
+    lags = lag_map(load_ids | set(rows) | set(alias), alias)
+    if lags:
+        bundle_lags(graph, lags)
 
     layout(graph)
 
@@ -351,11 +373,15 @@ def build_map(user, scope_ids, as_of=None, compare_to=None, include_endpoints=Fa
     return graph
 
 
-def build_map_protocols_only(user, scope_ids, as_of, include_endpoints):
+def build_map_protocols_only(user, scope_ids, as_of, include_endpoints, alias=None):
     """Graph from CDP/LLDP only at as_of, and {device id: protocols} of who had neighbor data then."""
-    observations, port_status, collected, _ = load_neighbor_state(scope_ids, as_of)
+    alias = alias or {}
+    observations, port_status, collected, freshness = load_neighbor_state(scope_ids, as_of)
+    observations, port_status, collected, _ = _fold_state(alias, observations, port_status, collected, freshness)
+    scope_ids = {alias.get(pk, pk) for pk in scope_ids}
     resolver = make_resolver(user, observations)
-    neighbor_ids = {resolver.resolve(o["neighbor"], o.get("mgmt_ip"))[0] for o in observations} - {None}
+    neighbor_ids = {alias.get(pk, pk) for pk in
+                    {resolver.resolve(o["neighbor"], o.get("mgmt_ip"))[0] for o in observations} - {None}}
     rows = _device_rows(set(scope_ids) | neighbor_ids)
     devices = {str(pk): {"id": str(pk), "name": row["name"], "role": row["role__name"] or "",
                          "model": row["device_type__model"] or "", "platform": row["platform__name"] or "",
@@ -365,16 +391,50 @@ def build_map_protocols_only(user, scope_ids, as_of, include_endpoints):
     graph = build_graph(devices, [dict(o, device_id=str(o["device_id"])) for o in observations],
                         port_status={str(k): v for k, v in port_status.items()},
                         collected={str(k): v for k, v in collected.items()},
-                        resolver=_StrResolver(resolver), include_endpoints=include_endpoints)
+                        resolver=_StrResolver(resolver, alias), include_endpoints=include_endpoints)
     return graph, collected
 
 
 class _StrResolver:
-    """The graph uses string ids (JSON); the resolver was built with UUIDs."""
+    """The graph uses string ids (JSON); the resolver was built with UUIDs. Stack members resolve to their stack."""
 
-    def __init__(self, inner):
+    def __init__(self, inner, alias=None):
         self.inner = inner
+        self.alias = alias or {}
 
     def resolve(self, neighbor, mgmt_ip=""):
         found, how = self.inner.resolve(neighbor, mgmt_ip)
+        found = self.alias.get(found, found)
         return (str(found) if found is not None else None), how
+
+
+def _fold_state(alias, observations, port_status, collected, freshness):
+    """Re-key neighbor state of stack members onto the device the stack is drawn as."""
+    if not alias:
+        return observations, port_status, collected, freshness
+    observations = [dict(o, device_id=alias.get(o["device_id"], o["device_id"])) for o in observations]
+    folded_status, folded_collected, folded_fresh = {}, {}, {}
+    for device_id, ports in port_status.items():
+        folded_status.setdefault(alias.get(device_id, device_id), {}).update(ports)
+    for device_id, protocols in collected.items():
+        folded_collected.setdefault(alias.get(device_id, device_id), set()).update(protocols)
+    for device_id, fresh in freshness.items():
+        key = alias.get(device_id, device_id)
+        if key not in folded_fresh or fresh["confirmed"] > folded_fresh[key]["confirmed"]:
+            folded_fresh[key] = fresh
+    return observations, folded_status, folded_collected, folded_fresh
+
+
+def _fold_cables(alias, cables):
+    """Cables re-keyed onto stacks; a cable between two members of one stack is not drawn."""
+    if not alias:
+        return cables
+    out = []
+    for cable in cables:
+        cable = dict(cable, a_device=alias.get(cable["a_device"], cable["a_device"]))
+        if cable.get("b_device"):
+            cable["b_device"] = alias.get(cable["b_device"], cable["b_device"])
+            if cable["b_device"] == cable["a_device"]:
+                continue
+        out.append(cable)
+    return out

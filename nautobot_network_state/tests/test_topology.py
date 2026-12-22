@@ -396,3 +396,72 @@ class DeviceKindFromNautobotTest(TestCase):
         device.role.content_types.add(ContentType.objects.get_for_model(Device))
         device.save()
         self.assertEqual(kind_from_text(device.role.name, device.name), "core")
+
+
+class TopologyZin110FixesTest(TopologyViewTest):
+    """As-of 'now' keeps cables, stack members fold into one switch, port-channel members bundle into one link."""
+
+    def test_as_of_now_or_future_keeps_cables(self):
+        for when in (timezone.now(), timezone.now() + timedelta(hours=5, minutes=30)):
+            graph = self._graph(self.client.get(self.url, {"location": self.core.location.pk,
+                                                           "as_of": when.strftime("%Y-%m-%dT%H:%M")}))
+            self.assertTrue(any("cable" in l["sources"] for l in graph["links"]))
+            self.assertTrue(any("'As of' was now or later" in w for w in graph["warnings"]))
+            self.assertFalse(any("no history of cables" in w for w in graph["warnings"]))
+
+    def test_compare_keeps_current_cables(self):
+        when = (self.then + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
+        graph = self._graph(self.client.get(self.url, {"location": self.core.location.pk, "compare_to": when}))
+        self.assertTrue(any("cable" in l["sources"] for l in graph["links"]))
+
+    def test_stack_members_drawn_as_one_switch(self):
+        from nautobot.dcim.models import VirtualChassis  # pylint: disable=import-outside-toplevel
+
+        status = Status.objects.get(name="Active")
+        vc = VirtualChassis.objects.create(name="HQ-CORE-01")
+        self.core.virtual_chassis, self.core.vc_position = vc, 1
+        self.core.save()
+        member = make_device("HQ-CORE-01-Stack2", with_interfaces=False)
+        member.virtual_chassis, member.vc_position = vc, 2
+        member.save()
+        vc.master = self.core
+        vc.save()
+        # A cable on the member's port (Gi2/0/48) to HQ-ACCESS-02 belongs to the stack.
+        port = Interface.objects.create(device=member, name="GigabitEthernet2/0/48", type="1000base-t", status=status)
+        far = Interface.objects.create(device=self.access2, name="GigabitEthernet1/0/1", type="1000base-t", status=status)
+        Cable.objects.create(termination_a=port, termination_b=far, status=status)
+        # A "-StackN" device that is not in a virtual chassis.
+        make_device("HQ-ACCESS-01-Stack3", with_interfaces=False)
+
+        graph = self._graph(self.client.get(self.url, {"location": self.core.location.pk}))
+        names = {n["id"]: n["name"] for n in graph["nodes"]}
+        self.assertFalse([n for n in names.values() if "Stack" in n])
+        core = [n for n in graph["nodes"] if n["name"] == "HQ-CORE-01"][0]
+        self.assertEqual(core["stack_members"], ["HQ-CORE-01-Stack2"])
+        self.assertIn("stack of 2", core["model"])
+        self.assertTrue(any({names[l["a"]], names[l["b"]]} == {"HQ-CORE-01", "HQ-ACCESS-02"}
+                            and "GigabitEthernet2/0/48" in (l["a_port"], l["b_port"]) for l in graph["links"]))
+        access = [n for n in graph["nodes"] if n["name"] == "HQ-ACCESS-01"][0]
+        self.assertEqual(access["stack_members"], ["HQ-ACCESS-01-Stack3"])
+
+    def test_port_channel_members_bundled(self):
+        status = Status.objects.get(name="Active")
+        po_core = Interface.objects.create(device=self.core, name="Port-channel103", type="lag", status=status)
+        po_acc = Interface.objects.create(device=self.access2, name="Port-channel1", type="lag", status=status)
+        for core_port, acc_port in (("TenGigabitEthernet1/1/3", "TenGigabitEthernet1/1/3"),
+                                    ("TenGigabitEthernet1/1/4", "TenGigabitEthernet1/1/4")):
+            a = Interface.objects.create(device=self.core, name=core_port, type="10gbase-x-sfpp", status=status,
+                                         lag=po_core)
+            b = Interface.objects.create(device=self.access2, name=acc_port, type="10gbase-x-sfpp", status=status,
+                                         lag=po_acc)
+            Cable.objects.create(termination_a=a, termination_b=b, status=status)
+        graph = self._graph(self.client.get(self.url, {"location": self.core.location.pk}))
+        names = {n["id"]: n["name"] for n in graph["nodes"]}
+        bundles = [l for l in graph["links"] if l.get("members")]
+        self.assertEqual(len(bundles), 1)
+        link = bundles[0]
+        self.assertEqual(len(link["members"]), 2)
+        ends = {names[link["a"]]: link["a_short"], names[link["b"]]: link["b_short"]}
+        self.assertEqual(ends["HQ-CORE-01"], "Po103")
+        self.assertEqual(ends["HQ-ACCESS-02"], "Po1")
+        self.assertIn("Bundled as Port-channel103 / Port-channel1: 2 member links", " ".join(link["notes"]))

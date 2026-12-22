@@ -98,13 +98,20 @@ router, not as a mismatch. Devices with no CDP/LLDP data get a red dot, devices 
 no platform (patch panels, PDUs) are left off. APs, phones and hosts are hidden unless you tick *Show APs, phones
 and hosts*; then they hang under their switch.
 
+**Stacks and port-channels (from 0.4.4).** Stack members are drawn as one switch: members of a Nautobot virtual
+chassis fold into the master, and devices named `<name>-StackN` fold into `<name>` at the same location. The switch
+shows "stack of N" and lists its members. Links whose ports are members of the same port-channel (Nautobot
+interface *LAG*) between the same two switches are drawn as one thicker link labelled with the port-channel (Po101);
+the member ports are in the link details and the links table, and the bundle takes the worst state of its members.
+
 **Layout.** WAN circuits and outside neighbors on top, then routers, firewalls, core, distribution, access and end
 devices, using the device role, then the name (`-RTR-`, `-FW-`, `-CORE-`, `-DIST-`, `-ACCESS-`...), then the model.
 Wide rows wrap. Drag devices to tidy up: positions are kept in your browser for that map, and *Reset layout* forgets
 them. The links table under the map lists every link, problems first.
 
 **Past dates and changes.** *As of* draws CDP/LLDP as stored at that time (90 days by default); Nautobot keeps no
-cable history, so cables are not drawn for past dates. *Compare with* marks links that appeared (NEW) or disappeared
+cable history, so cables are not drawn for past dates. An *As of* within 15 minutes of now, or later, counts as
+now (dates are read in the server time zone, often UTC), so cables stay on the map. *Compare with* marks links that appeared (NEW) or disappeared
 (dotted grey) since that date. A link is only marked when the devices that report it had neighbor data on both
 dates, so a device that was not collected back then does not make everything look new.
 
@@ -144,7 +151,7 @@ The page shows the config date on every hit.
 ## Install on Nautobot Cloud
 
 1. Build the package (or download it from the pull request / release): `python -m build --sdist` gives
-   `dist/nautobot_network_state-0.4.3.tar.gz`.
+   `dist/nautobot_network_state-0.4.4.tar.gz`.
 2. In the Nautobot Cloud console open the instance, **Apps > Install Apps > Custom > Uploaded Package**, and drop in
    the `.tar.gz`. Module name: `nautobot_network_state`.
 3. In **Configure App** you can leave everything empty to use the defaults, or paste for example:
@@ -167,7 +174,7 @@ The page shows the config date on every hit.
 3. Check the Job log: every device you picked that was left out is listed with the reason (no primary IP,
    unsupported platform driver, status not Active, ...). Every device that failed is listed with its error, and a
    command that timed out is named with its platform; the other commands on that device are still stored
-   (from 0.4.3). *Apps > Network State > Collection Status* shows last attempt, last success and last error per
+   (from 0.4.4). *Apps > Network State > Collection Status* shows last attempt, last success and last error per
    device.
 4. Exit check from the design: look up a host you know in **Host Lookup** and compare the switch and port with
    NetBrain.
