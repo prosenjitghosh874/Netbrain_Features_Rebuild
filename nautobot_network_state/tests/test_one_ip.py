@@ -135,7 +135,7 @@ class OneIPViewTest(TestCase):
 
     def test_resolve_one(self):
         entry = ArpEntry.objects.get(ip_address="10.1.20.55")
-        with mock.patch("nautobot_network_state.dnslookup.resolve_ptr", return_value="pc-12.example.com"):
+        with mock.patch("nautobot_network_state.dnslookup.lookup_ptr", return_value=("pc-12.example.com", "")):
             response = self.client.post(
                 reverse("plugins:nautobot_network_state:one_ip_resolve_dns", kwargs={"pk": entry.pk}),
                 {"return_url": self.url + "?q=10.1.20.55"},
@@ -160,3 +160,67 @@ class ResolveJobTest(TransactionTestCase):
         self.assertEqual(job_result.status, "SUCCESS", job_result.result)
         self.assertEqual(ArpEntry.objects.get(ip_address="10.1.20.57").dns_name, "pc-57.example.com")
         self.assertIn("3 IPs looked up, 2 have a DNS name", job_result.result)
+
+
+class DnsPlaceholderTest(TestCase):
+    """Cloud placeholder names (ip-10-225-111-250.ec2.internal) are never stored, and the page says why."""
+
+    user_permissions = ["nautobot_network_state.view_arpentry"]
+
+    def setUp(self):
+        super().setUp()
+        self.client.force_login(self.user)
+        _populate(make_device())
+        self.entry = ArpEntry.objects.get(ip_address="10.1.20.55")
+        self.url = reverse("plugins:nautobot_network_state:one_ip_resolve_dns", kwargs={"pk": self.entry.pk})
+
+    def test_placeholder_detection(self):
+        from nautobot_network_state.dnslookup import is_placeholder  # pylint: disable=import-outside-toplevel
+
+        for name in ("ip-10-225-111-250.ec2.internal", "ip-10-1-2-3.eu-west-1.compute.internal",
+                     "ec2-3-4-5-6.compute-1.amazonaws.com", "vm1.internal.cloudapp.net", "x.c.my-proj.internal"):
+            self.assertTrue(is_placeholder(name), name)
+        for name in ("nsg-static-85.75.75.182-airtel.com", "zin110-core.mot-solutions.com", ""):
+            self.assertFalse(is_placeholder(name), name)
+
+    def test_lookup_drops_placeholder(self):
+        from nautobot_network_state.dnslookup import lookup_ptr  # pylint: disable=import-outside-toplevel
+
+        resolver = mock.Mock()
+        resolver.resolve.return_value = [mock.Mock(target="ip-10-1-20-55.ec2.internal.")]
+        self.assertEqual(lookup_ptr("10.1.20.55", resolver=resolver), ("", "placeholder"))
+
+    def test_dns_servers_used_and_string_accepted(self):
+        from nautobot_network_state.dnslookup import _resolver, dns_servers  # pylint: disable=import-outside-toplevel
+
+        self.assertEqual(dns_servers({"dns_servers": "10.9.9.9, 10.9.9.10"}), ["10.9.9.9", "10.9.9.10"])
+        self.assertEqual(dns_servers({"dns_servers": ["10.9.9.9"]}), ["10.9.9.9"])
+        self.assertEqual(dns_servers({}), [])
+        self.assertEqual(_resolver(["10.9.9.9"]).nameservers, ["10.9.9.9"])
+
+    def test_resolve_one_placeholder_not_stored_and_explained(self):
+        with mock.patch("nautobot_network_state.dnslookup.lookup_ptr", return_value=("", "placeholder")):
+            response = self.client.post(self.url)
+        self.entry.refresh_from_db()
+        self.assertEqual(self.entry.dns_name, "")
+        from django.contrib.messages import get_messages  # pylint: disable=import-outside-toplevel
+
+        text = " ".join(str(m) for m in get_messages(response.wsgi_request))
+        self.assertIn("cloud placeholder name", text)
+        self.assertIn("dns_servers is not set", text)
+
+    def test_list_banner_when_dns_servers_missing(self):
+        response = self.client.get(reverse("plugins:nautobot_network_state:arpentry_list"))
+        self.assertContains(response, "no <code>dns_servers</code> are set")
+        cfg = {"nautobot_network_state": {"dns_servers": ["10.9.9.9"]}}
+        with override_settings(PLUGINS_CONFIG=cfg):
+            response = self.client.get(reverse("plugins:nautobot_network_state:arpentry_list"))
+        self.assertNotContains(response, "no <code>dns_servers</code> are set")
+
+    def test_clear_placeholders(self):
+        from nautobot_network_state.dnslookup import clear_placeholders  # pylint: disable=import-outside-toplevel
+
+        ArpEntry.objects.filter(pk=self.entry.pk).update(dns_name="ip-10-1-20-55.ec2.internal")
+        self.assertEqual(clear_placeholders(), 1)
+        self.entry.refresh_from_db()
+        self.assertEqual(self.entry.dns_name, "")

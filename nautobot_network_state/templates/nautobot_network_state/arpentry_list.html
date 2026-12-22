@@ -19,3 +19,15 @@
            title="Runs the Resolve DNS Names job">Resolve All DNS</a>
     {% endif %}
 {% endblock buttons %}
+
+{% block content %}
+    {% if dns_servers_missing %}
+        <div class="alert alert-warning">
+            DNS names: no <code>dns_servers</code> are set in this app's settings, so Resolve DNS asks Nautobot's own
+            resolver, which does not know your internal names (on Nautobot Cloud it only returns placeholders like
+            <code>ip-10-1-2-3.ec2.internal</code>, which are not stored). Set <code>dns_servers</code> to your internal
+            DNS servers in Configure App.
+        </div>
+    {% endif %}
+    {{ block.super }}
+{% endblock content %}

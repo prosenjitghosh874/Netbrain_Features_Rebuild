@@ -147,6 +147,10 @@ class ArpEntryUIViewSet(_ReadOnlyViewSet):
         if self.action == "list":
             job = JobModel.objects.filter(module_name="nautobot_network_state.jobs", job_class_name="ResolveDNSNames").first()
             context["resolve_all_job"] = job
+            from .dnslookup import dns_servers  # pylint: disable=import-outside-toplevel
+            from .jobs import app_settings  # pylint: disable=import-outside-toplevel
+
+            context["dns_servers_missing"] = not dns_servers(app_settings())
             context["unknown_only"] = request.GET.get("unknown_only") in ("true", "True", "on", "1")
             context["search_q"] = request.GET.get("q", "")
         return context
@@ -191,21 +195,37 @@ class OneIPResolveDNSView(PermissionRequiredMixin, View):
     permission_required = ["nautobot_network_state.view_arpentry"]
 
     def post(self, request, pk):
-        from .dnslookup import resolve_ptr, save_names  # pylint: disable=import-outside-toplevel
+        from .dnslookup import dns_servers, lookup_ptr, save_names  # pylint: disable=import-outside-toplevel
         from .jobs import app_settings  # pylint: disable=import-outside-toplevel
 
         entry = get_object_or_404(models.ArpEntry.objects.restrict(request.user, "view"), pk=pk)
         cfg = app_settings()
-        name = resolve_ptr(entry.ip_address, cfg["dns_servers"], float(cfg["dns_timeout"]))
-        save_names({entry.ip_address: name})
+        servers = dns_servers(cfg)
+        name, problem = lookup_ptr(entry.ip_address, servers, float(cfg["dns_timeout"]))
+        if not problem.startswith("error"):
+            save_names({entry.ip_address: name})
         if name:
             messages.success(request, f"{entry.ip_address} resolves to {name}.")
         else:
-            messages.warning(request, f"No DNS name found for {entry.ip_address}.")
+            messages.warning(request, dns_problem_text(entry.ip_address, problem, servers, cfg["dns_timeout"]))
         return_url = request.POST.get("return_url") or ""
         if not url_has_allowed_host_and_scheme(return_url, allowed_hosts={request.get_host()}):
             return_url = reverse("plugins:nautobot_network_state:arpentry_list")
         return redirect(return_url)
+
+
+def dns_problem_text(ip, problem, servers, timeout):
+    """Why there is no DNS name, in words for the page."""
+    hint = ("Set dns_servers to your internal DNS servers in the app's Configure App settings "
+            "(Nautobot Cloud) or PLUGINS_CONFIG." if not servers else "")
+    where = ", ".join(servers) if servers else "Nautobot's own resolver (dns_servers is not set)"
+    if problem == "placeholder":
+        return (f"No real DNS name for {ip}: {where} only gave a cloud placeholder name (like ip-10-1-2-3.ec2.internal), "
+                f"which is not stored. {hint}").strip()
+    if problem.startswith("error"):
+        return (f"DNS lookup for {ip} failed on {where} ({problem[7:]}, timeout {timeout}s). "
+                + (hint or "Check that the VPN lets Nautobot reach those servers on port 53."))
+    return f"No DNS name (PTR record) for {ip} on {where}. {hint}".strip()
 
 
 class ConfigIPIndexUIViewSet(_ReadOnlyViewSet):

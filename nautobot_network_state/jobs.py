@@ -371,9 +371,18 @@ class ResolveDNSNames(Job):
     def run(self, *, locations=None, only_missing=True, older_than_days=7):  # pylint: disable=arguments-differ
         from django.db.models import Q  # pylint: disable=import-outside-toplevel
 
-        from .dnslookup import resolve_many, save_names  # pylint: disable=import-outside-toplevel
+        from .dnslookup import clear_placeholders, dns_servers, resolve_many, save_names  # pylint: disable=import-outside-toplevel
 
         cfg = app_settings()
+        servers = dns_servers(cfg)
+        if not servers:
+            self.logger.warning("dns_servers is not set in the app settings, so Nautobot's own resolver is used. On "
+                                "Nautobot Cloud it does not know internal names. Set dns_servers to your internal "
+                                "DNS servers in Configure App.")
+        cleared = clear_placeholders()
+        if cleared:
+            self.logger.info("Cleared %d cloud placeholder names (like ip-10-1-2-3.ec2.internal) stored earlier.",
+                             cleared)
         queryset = ArpEntry.objects.all()
         if locations:
             location_ids = set()
@@ -390,13 +399,18 @@ class ResolveDNSNames(Job):
         else:
             queryset = queryset.filter(stale)
         ips = sorted(set(queryset.values_list("ip_address", flat=True)))
-        self.logger.info("Resolving %d IPs with %s.", len(ips),
-                         ", ".join(cfg["dns_servers"]) if cfg["dns_servers"] else "the system resolvers")
-        named = 0
+        self.logger.info("Resolving %d IPs with %s.", len(ips), ", ".join(servers) if servers else "the system resolvers")
+        named, problems = 0, {}
         for start in range(0, len(ips), 2000):
             chunk = ips[start : start + 2000]
-            names = resolve_many(chunk, cfg["dns_servers"], float(cfg["dns_timeout"]), int(cfg["dns_workers"]))
+            names = resolve_many(chunk, servers, float(cfg["dns_timeout"]), int(cfg["dns_workers"]), problems)
             named += save_names(names)
+        if problems.get("placeholder"):
+            self.logger.warning("%d IPs only got a cloud placeholder name, which was not stored. Set dns_servers.",
+                                problems["placeholder"])
+        if problems.get("error"):
+            self.logger.warning("%d lookups failed or timed out on %s. Check that the VPN lets Nautobot reach them "
+                                "on port 53.", problems["error"], ", ".join(servers) or "the system resolvers")
         summary = f"{len(ips)} IPs looked up, {named} have a DNS name."
         self.logger.info(summary)
         return summary
