@@ -1,0 +1,11 @@
+BGP neighbor is 10.255.1.2,  remote AS 65001, external link
+ Description: ISP-A primary internet
+  BGP state = Idle
+  Connections established 4; dropped 4
+  Last reset 00:17:49, due to BGP Notification sent, hold time expired
+BGP neighbor is 10.255.3.2,  remote AS 65003, external link
+ Description: ISP-B backup internet
+  BGP state = Established, up for 3w2d
+  Connections established 1; dropped 0
+  Last reset never
+Local host: 10.255.3.1, Local port: 179

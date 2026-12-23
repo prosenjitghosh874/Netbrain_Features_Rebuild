@@ -38,10 +38,26 @@ Replaces the NetBrain troubleshooting chatbot. Everything it runs on devices is 
 ping. It logs in with the same Nornir credentials as the collector and Golden Config.
 
 **Starting a check.** Type what is going on, for example *network issue at AZ93*, *level 2 at AZ93*, *check STP on
-AZ93-CORE* or *CRC errors at AZ93*. It finds the site (or device) by name. Words such as *wan*, *stp*, *flaps*,
-*bfd*, *qfp*, *crc*, *cpu*, *reboot*, *config*, *ping* run just those checks. Without them, Level 1 runs and Level 2
-follows automatically when Level 1 finds an alert. Or pick a site, optionally devices, and the levels from the lists.
-A device's Network State tab has a *Run health check* button. Nothing is sent to an outside service.
+AZ93-CORE* or *CRC errors at AZ93*. From 0.5.0 the text box is more forgiving, still with no AI and nothing sent to
+an outside service:
+
+- Site and device names may have spaces, dashes or a small typo: *zin 110*, *zin110 cor*, *az93-acess*, *zin11O*.
+  When two names are equally close it asks instead of guessing.
+- Symptoms pick the checks that can explain them: *wifi slow*, *internet down*, *phones choppy*, *packet loss*,
+  *printer not working*. Level 2 follows if those find an alert.
+- Words such as *wan*, *stp*, *flaps*, *bfd*, *qfp*, *crc*, *cpu*, *reboot*, *config*, *ping* run just those checks
+  (small typos are fine: *spaning tree*). Without check words or symptoms, Level 1 runs and Level 2 follows when
+  Level 1 finds an alert.
+- Name an interface and a device to look at just that interface: *check utilization of Te1/1/1 on ZIN110-CORE*,
+  *check Po101 and Gi1/0/48 on zin110 core*. It shows in/out use against the interface bandwidth, status, and
+  errors or drops going up during the 30 s sample.
+- Ask for everything to troubleshoot one device: *run all checks on ZIN110-CORE*, *troubleshoot zin110 cedge, run
+  everything*, or the device's *Run all checks* button. That runs levels 1, 2 and 3. *deep dive* runs level 3 only.
+- Before anything runs, the page shows what it understood (site, devices, interfaces, checks, any guesses), with
+  *Run these checks* and *Change the request*.
+
+Or pick a site, optionally devices, and the levels from the lists. A device's Network State tab has a *Run health
+check* button.
 
 | Level | Check | How | Alert when |
 |---|---|---|---|
@@ -56,6 +72,21 @@ A device's Network State tab has a *Run health check* button. Nothing is sent to
 | 2 | Spanning tree | `show spanning-tree detail \| include ...` | A topology change in the last 24 h, with the port it came from. (NetBrain alerted on changes from weeks ago.) |
 | 2 | Interface flaps | `show logging \| include UPDOWN` | An interface went down 3 or more times in 12 h (1 or 2 is a warning). |
 | 2 | Internet ping | `ping 8.8.8.8 repeat 5` | No replies is an alert; loss or RTT over 150 ms a warning. |
+| 3 | Hardware | `show environment all` (NX-OS `show environment`) | A fan, power supply or temperature reports failed / bad / critical / red; an empty or yellow item is a warning. |
+| 3 | Switch stack | `show switch` | A member that is not Ready; no standby in a stack. |
+| 3 | Err-disabled ports | `show interfaces status err-disabled` | Any port, with the reason (bpduguard, psecure...). |
+| 3 | Serious log messages | `show logging \| include -[0-3]-` | Severity 0 to 2 in the last 24 h is an alert, severity 3 a warning. Grouped by message type. Link up/down is left to the flaps check. |
+| 3 | Routing neighbours | `show ip ospf neighbor`, `show ip bgp summary`, `show ip bgp [vpnv4 all] neighbors \| include ...`, `show ip eigrp neighbors` | A neighbour not up, stuck, reset in the last 24 h, or gone since the last run. For each one it then runs `show ip route <neighbour>` and `show ip route` in the same session and reports: reset reason, how often it dropped, the interface toward it and that interface's state and error counters, and the routes that used the neighbour 24 h ago (from the collector) and where each goes now. |
+| 3 | Clock and NTP | `show ntp status` | Not synchronised (log times may be wrong). |
+| 3 | Half duplex | `show interfaces` | A connected port running half duplex. |
+| 3 | Power over Ethernet | `show power inline` | A port faulty, power-deny or err-disabled is an alert; a module using 90 % of its PoE budget a warning. |
+| 3 | Spanning tree blocked ports | `show spanning-tree inconsistentports` | Any root, loop or type inconsistent port. |
+| on request | Interface usage | `show interfaces`, twice | Only for interfaces named in the request. Down is an alert; use 70 / 90 % of the interface bandwidth (either direction) a warning / alert; errors going up an alert, drops a warning. |
+
+**Read-only.** Every command goes through one function that sends only `show`, `ping` and `traceroute`
+commands with no redirect to a file. Anything else is refused before it reaches the device, and a test checks
+every command the checks can plan. For a second layer, give the Nornir credentials a read-only privilege level on
+the devices (TACACS).
 
 Devices that cannot be reached over SSH show as an alert with the error and the last successful collection.
 Palo Alto firewalls are listed as "not built yet" for now.
@@ -98,13 +129,32 @@ router, not as a mismatch. Devices with no CDP/LLDP data get a red dot, devices 
 no platform (patch panels, PDUs) are left off. APs, phones and hosts are hidden unless you tick *Show APs, phones
 and hosts*; then they hang under their switch.
 
+**Stacks and port-channels (from 0.4.4).** Stack members are drawn as one switch: members of a Nautobot virtual
+chassis fold into the master, and devices named `<name>-StackN` fold into `<name>` at the same location. The switch
+shows "stack of N" and lists its members. Links whose ports are members of the same port-channel (Nautobot
+interface *LAG*) between the same two switches are drawn as one thicker link labelled with the port-channel (Po101);
+the member ports are in the link details and the links table, and the bundle takes the worst state of its members.
+
 **Layout.** WAN circuits and outside neighbors on top, then routers, firewalls, core, distribution, access and end
 devices, using the device role, then the name (`-RTR-`, `-FW-`, `-CORE-`, `-DIST-`, `-ACCESS-`...), then the model.
 Wide rows wrap. Drag devices to tidy up: positions are kept in your browser for that map, and *Reset layout* forgets
 them. The links table under the map lists every link, problems first.
 
+Other layouts, picked in the form or from the list above the map (the same devices and links, arranged
+differently): *Tree, top-down* (each device under the device above it, starting from the router or core; WAN
+circuits above the root), *Tree, left to right*, *Circular* (rings around the root, one ring per hop) and *Organic*
+(a spring layout: linked devices pull together). All are deterministic, so the same data gives the same picture.
+
+**Saved maps.** *Save map* keeps what the map shows (site, or device and hops, and whether APs are drawn), the layout
+and where every device is, including any you dragged. Tick *Attach to <site>* to list it on the site's page under
+*Topology maps*. Opening a saved map draws the current links with the saved arrangement; devices added since are
+placed by the layout and named in a note. *Save changes* updates it, *Save as a new map* copies it. All saved maps are
+under *Apps > Network State > Saved Topology Maps*. Permissions are the usual Nautobot ones for
+*saved topology map* (view, add, change, delete).
+
 **Past dates and changes.** *As of* draws CDP/LLDP as stored at that time (90 days by default); Nautobot keeps no
-cable history, so cables are not drawn for past dates. *Compare with* marks links that appeared (NEW) or disappeared
+cable history, so cables are not drawn for past dates. An *As of* within 15 minutes of now, or later, counts as
+now (dates are read in the server time zone, often UTC), so cables stay on the map. *Compare with* marks links that appeared (NEW) or disappeared
 (dotted grey) since that date. A link is only marked when the devices that report it had neighbor data on both
 dates, so a device that was not collected back then does not make everything look new.
 
@@ -128,7 +178,7 @@ Nothing on this page touches the devices. It needs `dcim.view_device` and `view_
 | Switch Port | Newest access-port location of the MAC, as `switch.port`. |
 | Possible Switch Port | A non-trunk port with more than `max_macs_per_access_port` MACs (default 50): the host is behind it, most likely on an unmanaged switch or hub. |
 | VLAN ID | From the switch port, else from a `VlanNN` gateway interface. |
-| DNS Name | Reverse DNS (PTR). Filled by **Resolve DNS** on a row or the **Resolve DNS Names** job ("Resolve All DNS"). Set `dns_servers` to your internal DNS servers, reachable over the VPN. |
+| DNS Name | Reverse DNS (PTR). Filled by **Resolve DNS** on a row or the **Resolve DNS Names** job ("Resolve All DNS"). DNS servers are set in Nautobot under **Admin > Configuration**, section *Network State* (default `10.9.9.9`, from 0.4.7), or per run on the job form; a non-empty `dns_servers` list in the app config overrides both. Without servers, Nautobot Cloud's own AWS resolver answers with placeholders like `ip-10-1-2-3.ec2.internal`; from 0.4.5 those are never stored, the page warns that `dns_servers` is missing, and the job clears placeholders stored earlier. |
 | Gateway | `device.interface` that holds the ARP entry, e.g. `ZUK120-CORE.Vlan20`. |
 | Unknown End System | The IP is not recorded in Nautobot IPAM (NetBrain meant "not in its End System list"; this is the closest Nautobot equivalent). |
 
@@ -144,14 +194,14 @@ The page shows the config date on every hit.
 ## Install on Nautobot Cloud
 
 1. Build the package (or download it from the pull request / release): `python -m build --sdist` gives
-   `dist/nautobot_network_state-0.4.1.tar.gz`.
+   `dist/nautobot_network_state-0.7.0.tar.gz`.
 2. In the Nautobot Cloud console open the instance, **Apps > Install Apps > Custom > Uploaded Package**, and drop in
    the `.tar.gz`. Module name: `nautobot_network_state`.
 3. In **Configure App** you can leave everything empty to use the defaults, or paste for example:
    ```json
    {"retention_days": 90, "batch_size": 100, "collect_vrf_arp": true, "command_read_timeout": 120,
     "mac_display_format": "cisco", "max_macs_per_access_port": 50,
-    "dns_servers": ["10.0.0.53", "10.0.0.54"], "dns_timeout": 2, "dns_workers": 20, "topology_stale_hours": 72}
+    "dns_timeout": 2, "dns_workers": 20, "topology_stale_hours": 72}
    ```
 4. Choose **Update Now**. Installing builds a new image; if the build fails the instance stays on its current image.
    Do it on a non-production instance first if you have one.
@@ -164,8 +214,12 @@ The page shows the config date on every hit.
    disabled).
 2. Run *Collect Network State* on one pilot location. Devices are picked when they have a platform with network
    driver `cisco_ios`, `cisco_xe`, `cisco_nxos` or `paloalto_panos`, a primary IP, and status Active (tick *Include inactive* to widen).
-3. Check the Job log: every device that failed is listed with its error, and *Apps > Network State > Collection
-   Status* shows last attempt, last success and last error per device.
+3. Check the Job log: every device you picked that was left out is listed with the reason (no primary IP,
+   unsupported platform driver, status not Active, ...). Every device that failed is listed with its error, and a
+   command that timed out is named with its platform; the other commands on that device are still stored
+   (from 0.4.3). If a big stack or slow link times out, raise *Read timeout (seconds)* on the job form (from 0.4.6;
+   it also covers Netmiko's own short waits after login). *Apps > Network State > Collection Status* shows last attempt, last success and last error per
+   device.
 4. Exit check from the design: look up a host you know in **Host Lookup** and compare the switch and port with
    NetBrain.
 5. Run *Index Config IPs* once to index all Golden Config backups (no device access), then try **Config IP Search**.

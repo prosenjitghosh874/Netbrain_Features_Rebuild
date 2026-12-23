@@ -14,6 +14,8 @@ menu_items = (
                                 permissions=["nautobot_network_state.view_healthcheckrun"], weight=50),
                     NavMenuItem(link="plugins:nautobot_network_state:topology_map", name="Topology Map",
                                 permissions=["nautobot_network_state.view_statesnapshot"], weight=70),
+                    NavMenuItem(link="plugins:nautobot_network_state:saved_maps", name="Saved Topology Maps",
+                                permissions=["nautobot_network_state.view_savedtopologymap"], weight=75),
                     NavMenuItem(link="plugins:nautobot_network_state:arpentry_list", name="One-IP Table",
                                 permissions=["nautobot_network_state.view_arpentry"], weight=90),
                     NavMenuItem(link="plugins:nautobot_network_state:host_lookup", name="Host Lookup (location history)",

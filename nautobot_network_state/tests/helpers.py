@@ -10,17 +10,34 @@ from .fixtures import COMMAND_FILES, fixture
 class FakeConnection:
     """Stands in for a Netmiko connection: returns captured output per command."""
 
-    def __init__(self, overrides=None):
+    RETURN = "\n"
+
+    def __init__(self, overrides=None, prompt_ok=True):
         self.overrides = overrides or {}
         self.sent = []
+        self.prompt_ok = prompt_ok
 
     def send_command(self, command, **kwargs):  # pylint: disable=unused-argument
         self.sent.append(command)
         if command in self.overrides:
-            return self.overrides[command]
+            value = self.overrides[command]
+            if isinstance(value, Exception):
+                raise value
+            return value
         if command in COMMAND_FILES:
             return fixture(COMMAND_FILES[command])
         return "% Invalid input detected at '^' marker."
+
+    def write_channel(self, text):  # pylint: disable=unused-argument
+        return None
+
+    def clear_buffer(self):
+        return ""
+
+    def find_prompt(self):
+        if not self.prompt_ok:
+            raise OSError("Socket is closed")
+        return "switch#"
 
 
 def make_device(name="access-sw-01", driver="cisco_ios", with_interfaces=True):

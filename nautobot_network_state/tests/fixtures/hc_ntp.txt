@@ -1,0 +1,5 @@
+Clock is synchronized, stratum 3, reference is 10.9.9.10
+nominal freq is 250.0000 Hz, actual freq is 249.9998 Hz, precision is 2**10
+ntp uptime is 152400 (1/100 of seconds), resolution is 4000
+reference time is E9B1C2D3.12345678 (14:29:01.071 UTC Sun Dec 20 2026)
+clock offset is 0.4410 msec, root delay is 2.10 msec

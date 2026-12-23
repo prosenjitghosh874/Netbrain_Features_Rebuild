@@ -34,15 +34,17 @@ class _Multi(list):
 
 
 def fake_batch(unreachable=()):
-    def _run(queryset, plans, sample_seconds, read_timeout):  # pylint: disable=unused-argument
+    def _run(queryset, plans, sample_seconds, read_timeout, thresholds=None):  # pylint: disable=unused-argument
         results = {}
         for device in queryset:
             if device.name in unreachable:
                 results[device.name] = _Multi(None, TimeoutError("TCP connection to device failed."))
                 continue
-            host = SimpleNamespace(name=device.name, get_connection=lambda *a, **k: SampledConnection())
+            host = SimpleNamespace(name=device.name, platform=device.platform.network_driver,
+                                   get_connection=lambda *a, **k: SampledConnection())
             task = SimpleNamespace(host=host, nornir=SimpleNamespace(config=None))
-            results[device.name] = _Multi(run_device_commands(task, plans, sample_seconds=0.01))
+            results[device.name] = _Multi(run_device_commands(task, plans, sample_seconds=0.01,
+                                                                 thresholds=thresholds))
         return results
     return _run
 
@@ -118,14 +120,20 @@ class HealthCheckViewsTest(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Or pick a site and devices")
 
-    def test_text_request_starts_a_run(self):
+    def test_text_request_shows_what_was_understood_then_runs(self):
         from nautobot.extras.models import Job as JobModel  # pylint: disable=import-outside-toplevel
 
         JobModel.objects.filter(job_class_name="SiteHealthCheck").update(enabled=True)
+        url = reverse("plugins:nautobot_network_state:health_check")
+        response = self.client.post(url, {"query": "network issue at HQ"})
+        self.assertContains(response, "This is what I understood")
+        self.assertContains(response, "every device at HQ")
+        self.assertFalse(HealthCheckRun.objects.exists())
         with mock.patch("nautobot_network_state.views.JobResult.enqueue_job") as enqueue:
             enqueue.return_value = None
-            response = self.client.post(reverse("plugins:nautobot_network_state:health_check"),
-                                        {"query": "network issue at HQ"})
+            response = self.client.post(url, {"query": "network issue at HQ", "location": self.device.location.pk,
+                                              "levels": ["1"], "escalate": "on", "interfaces": "",
+                                              "confirm": "True"})
         run = HealthCheckRun.objects.get()
         self.assertRedirects(response, run.get_absolute_url(), fetch_redirect_response=False)
         self.assertEqual(run.location, self.device.location)
@@ -133,6 +141,22 @@ class HealthCheckViewsTest(TestCase):
         self.assertTrue(run.escalate)
         kwargs = enqueue.call_args.kwargs["job_kwargs"]
         self.assertEqual(kwargs["run_id"], str(run.pk))
+
+    def test_interface_request(self):
+        from nautobot.extras.models import Job as JobModel  # pylint: disable=import-outside-toplevel
+
+        JobModel.objects.filter(job_class_name="SiteHealthCheck").update(enabled=True)
+        url = reverse("plugins:nautobot_network_state:health_check")
+        response = self.client.post(url, {"query": "check utilization of Te1/1/1 on az93 core"})
+        self.assertContains(response, "TenGigabitEthernet1/1/1")
+        self.assertContains(response, "Interface usage, errors and drops")
+        with mock.patch("nautobot_network_state.views.JobResult.enqueue_job", return_value=None):
+            self.client.post(url, {"query": "x", "devices": [self.device.pk], "check_ids": ["interface_usage"],
+                                   "interfaces": "TenGigabitEthernet1/1/1", "confirm": "True"})
+        run = HealthCheckRun.objects.get()
+        self.assertEqual(run.interfaces, ["TenGigabitEthernet1/1/1"])
+        self.assertEqual(run.check_ids, ["interface_usage"])
+        self.assertFalse(run.escalate)
 
     def test_unknown_site_shows_message(self):
         response = self.client.post(reverse("plugins:nautobot_network_state:health_check"),
@@ -162,3 +186,50 @@ class HealthCheckViewsTest(TestCase):
         self.assertContains(response, "[ALERT] AZ93-CORE - VLAN0020")
         self.assertContains(response, "[OK] AZ93-CORE - Not rebooted")
         self.assertContains(response, "Copy for Google Chat")
+
+
+class WanCircuitsTest(TestCase):
+    """WAN interfaces come from cables to circuits, read without the legacy Cable.termination_a lookups."""
+
+    def setUp(self):
+        super().setUp()
+        from django.contrib.contenttypes.models import ContentType  # pylint: disable=import-outside-toplevel
+        from nautobot.circuits.models import Circuit, CircuitTermination, CircuitType, Provider  # pylint: disable=import-outside-toplevel
+        from nautobot.dcim.models import Cable, Interface  # pylint: disable=import-outside-toplevel
+        from nautobot.extras.models import Status  # pylint: disable=import-outside-toplevel
+
+        self.edge = make_device("ZIN110-CEDGE", driver="cisco_xe", with_interfaces=False)
+        status = Status.objects.get(name="Active")
+        for model in (Cable, CircuitTermination, Circuit):
+            status.content_types.add(ContentType.objects.get_for_model(model))
+        wan = Interface.objects.create(device=self.edge, name="GigabitEthernet0/0/0", type="1000base-t", status=status)
+        lan = Interface.objects.create(device=self.edge, name="GigabitEthernet0/0/1", type="1000base-t", status=status)
+        other = make_device("ZIN110-ACCESS", with_interfaces=False)
+        uplink = Interface.objects.create(device=other, name="GigabitEthernet1/0/48", type="1000base-t", status=status)
+        circuit = Circuit.objects.create(cid="CID-ZIN110", provider=Provider.objects.create(name="Lumen"),
+                                         circuit_type=CircuitType.objects.create(name="Internet"), status=status,
+                                         commit_rate=50000)
+        term = CircuitTermination.objects.create(circuit=circuit, term_side="A", location=self.edge.location)
+        Cable.objects.create(termination_a=term, termination_b=wan, status=status)
+        Cable.objects.create(termination_a=lan, termination_b=uplink, status=status)
+
+    def test_circuit_found(self):
+        from nautobot_network_state.health.engine import wan_circuits  # pylint: disable=import-outside-toplevel
+
+        self.assertEqual(wan_circuits(self.edge), {"GigabitEthernet0/0/0": 50000})
+
+    def test_does_not_query_cable_by_termination_a(self):
+        """Nautobot Cloud 3.2.9 rejects Cable.objects.filter(termination_a_id=...) with a FieldError."""
+        from django.core.exceptions import FieldError  # pylint: disable=import-outside-toplevel
+        from nautobot.dcim.models import Cable  # pylint: disable=import-outside-toplevel
+
+        from nautobot_network_state.health.engine import wan_circuits  # pylint: disable=import-outside-toplevel
+
+        with mock.patch.object(type(Cable.objects), "filter", side_effect=FieldError("termination_a_id")):
+            self.assertEqual(wan_circuits(self.edge), {"GigabitEthernet0/0/0": 50000})
+
+    def test_lookup_error_does_not_stop_the_check(self):
+        from nautobot_network_state.health import engine  # pylint: disable=import-outside-toplevel
+
+        with mock.patch.object(engine, "_circuit_links", side_effect=RuntimeError("boom")):
+            self.assertEqual(engine.wan_circuits(self.edge), {})

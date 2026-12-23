@@ -1,0 +1,12 @@
+Module   Available     Used     Remaining
+          (Watts)     (Watts)    (Watts)
+------   ---------   --------   ---------
+1          740.0      702.4        37.6
+2          740.0      120.0       620.0
+Interface Admin  Oper       Power   Device              Class Max
+                            (Watts)
+--------- ------ ---------- ------- ------------------- ----- ----
+Gi1/0/1   auto   on         15.4    C9120AXI-B          4     30.0
+Gi1/0/2   auto   faulty     0.0     n/a                 n/a   30.0
+Gi1/0/3   auto   off        0.0     n/a                 n/a   30.0
+Gi2/0/1   auto   power-deny 0.0     C9130AXI-B          4     30.0

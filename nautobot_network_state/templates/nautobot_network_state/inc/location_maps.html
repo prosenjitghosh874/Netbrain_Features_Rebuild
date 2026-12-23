@@ -1,0 +1,12 @@
+<div class="card mb-3">
+    <div class="card-header"><strong>Topology maps</strong></div>
+    <table class="table table-sm table-hover mb-0">
+        {% for map in maps %}
+        <tr>
+            <td><a href="{{ map.get_absolute_url }}"><span class="mdi mdi-graph-outline" aria-hidden="true"></span> {{ map.name }}</a>
+                {% if map.description %}<div class="text-muted small">{{ map.description }}</div>{% endif %}</td>
+            <td class="text-muted small text-end">{{ map.last_updated|date:"Y-m-d" }}</td>
+        </tr>
+        {% endfor %}
+    </table>
+</div>

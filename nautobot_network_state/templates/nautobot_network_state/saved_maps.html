@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Saved Topology Maps{% endblock title %}
+{% block content %}
+<div class="card">
+    <div class="card-header d-flex align-items-center"><strong>Saved topology maps</strong>
+        <a class="btn btn-sm btn-primary ms-auto" href="{% url 'plugins:nautobot_network_state:topology_map' %}">Draw a new map</a></div>
+    <div class="card-body p-0">
+    <table class="table table-sm table-hover mb-0">
+        <thead><tr><th>Name</th><th>Attached to site</th><th>Layout</th><th>Last saved</th><th>By</th><th></th></tr></thead>
+        <tbody>
+        {% for map in maps %}
+        <tr>
+            <td><a href="{{ map.get_absolute_url }}">{{ map.name }}</a>
+                {% if map.description %}<div class="text-muted small">{{ map.description }}</div>{% endif %}</td>
+            <td>{% if map.location %}<a href="{{ map.location.get_absolute_url }}">{{ map.location }}</a>{% else %}<span class="text-muted">-</span>{% endif %}</td>
+            <td>{% for key, label in styles.items %}{% if key == map.style %}{{ label }}{% endif %}{% endfor %}</td>
+            <td>{{ map.last_updated|date:"Y-m-d H:i" }}</td>
+            <td>{{ map.updated_by|default:map.created_by }}</td>
+            <td class="text-end">
+                <form method="post" action="{% url 'plugins:nautobot_network_state:delete_map' pk=map.pk %}" class="d-inline" onsubmit="return window.confirm('Delete the saved map {{ map.name|escapejs }}?');">
+                    {% csrf_token %}
+                    <button type="submit" class="btn btn-sm btn-outline-danger" title="Delete this saved map. The devices and data are not touched.">Delete</button>
+                </form>
+            </td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="6" class="text-muted">No saved maps yet. Draw a map, arrange it, then press <em>Save map</em>.</td></tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    </div>
+</div>
+{% endblock content %}

@@ -43,9 +43,11 @@
                     {% render_field form.as_of %}
                     {% render_field form.compare_to %}
                     {% render_field form.endpoints %}
+                    {% render_field form.layout %}
                 </div>
             </div>
             <button type="submit" class="btn btn-primary">Draw map</button>
+            <a class="btn btn-outline-secondary ms-1" href="{% url 'plugins:nautobot_network_state:saved_maps' %}">Saved maps</a>
             <span class="text-muted small ms-2">Links come from Nautobot cables and from the CDP and LLDP tables that
                 <em>Collect Network State</em> stores. Nothing is sent to the devices.</span>
         </form>
@@ -57,7 +59,8 @@
 
 {% if graph %}
 <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
-    <h5 class="mb-0 me-2">{{ scope_label }}</h5>
+    <h5 class="mb-0 me-2">{% if saved_map %}{{ saved_map.name }} <span class="text-muted fw-normal fs-6">({{ scope_label }})</span>{% else %}{{ scope_label }}{% endif %}</h5>
+    {% if saved_map.location %}<span class="badge border text-body" style="background:#e7f1ff" title="Listed on the site's page">Attached to <a href="{{ saved_map.location.get_absolute_url }}">{{ saved_map.location }}</a></span>{% endif %}
     <span class="text-muted">{% if as_of %}as of {{ as_of|date:"Y-m-d H:i" }}{% else %}now{% endif %}{% if compare_to %}, compared with {{ compare_to|date:"Y-m-d H:i" }}{% endif %}
         &middot; {{ node_count }} devices, {{ graph.links|length }} links</span>
     {% if graph.stats.verified %}<span class="badge" style="background:#2e7d32">{{ graph.stats.verified }} verified</span>{% endif %}
@@ -76,6 +79,9 @@
     Tick <em>Show APs, phones and hosts</em> to draw them.</div>{% endif %}
 
 <div class="btn-toolbar gap-2 mb-2" role="toolbar">
+    <select id="topo-layout" class="form-select form-select-sm" style="max-width:200px" title="Layout: how the devices are arranged">
+        {% for key, label in styles %}<option value="{{ key }}"{% if key == style %} selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select>
     <input type="search" id="topo-search" class="form-control form-control-sm" style="max-width:220px" placeholder="Find a device" list="topo-names">
     <datalist id="topo-names"></datalist>
     <div class="btn-group btn-group-sm">
@@ -93,7 +99,41 @@
         <button type="button" class="btn btn-outline-primary" id="topo-png-dl">PNG</button>
         <button type="button" class="btn btn-outline-primary" id="topo-csv-dl">Links CSV</button>
     </div>
+    {% if perms.nautobot_network_state.add_savedtopologymap or perms.nautobot_network_state.change_savedtopologymap %}
+    <button type="button" class="btn btn-sm btn-success" data-bs-toggle="collapse" data-bs-target="#topo-save" aria-expanded="false">
+        {% if saved_map %}Save changes{% else %}Save map{% endif %}</button>{% endif %}
 </div>
+
+<div id="topo-save" class="collapse">
+<div class="card card-body mb-2">
+    <form method="post" action="{% url 'plugins:nautobot_network_state:save_map' %}" id="topo-save-form" class="row g-2 align-items-end">
+        {% csrf_token %}
+        <input type="hidden" name="query" value="{{ save_query }}" id="topo-save-query">
+        <input type="hidden" name="positions" id="topo-save-positions">
+        <input type="hidden" name="style" value="{{ style }}">
+        {% if saved_map %}<input type="hidden" name="saved" value="{{ saved_map.pk }}">{% endif %}
+        <input type="hidden" name="as_new" id="topo-save-new" value="">
+        <div class="col-md-3"><label class="form-label small mb-0" for="topo-save-name">Name</label>
+            <input type="text" class="form-control form-control-sm" id="topo-save-name" name="name" maxlength="200" required
+                   value="{% if saved_map %}{{ saved_map.name }}{% else %}{{ scope_label }}{% endif %}"></div>
+        <div class="col-md-4"><label class="form-label small mb-0" for="topo-save-desc">Description</label>
+            <input type="text" class="form-control form-control-sm" id="topo-save-desc" name="description" maxlength="500"
+                   value="{{ saved_map.description|default:'' }}"></div>
+        <div class="col-md-2">{% if attach_location %}<div class="form-check">
+            <input class="form-check-input" type="checkbox" name="attach" id="topo-save-attach"{% if not saved_map or saved_map.location %} checked{% endif %}>
+            <label class="form-check-label small" for="topo-save-attach">Attach to {{ attach_location }}</label></div>{% endif %}</div>
+        <div class="col-md-3">
+            {% if saved_map %}<button type="submit" class="btn btn-sm btn-success">Save changes</button>
+            <button type="submit" class="btn btn-sm btn-outline-success" id="topo-save-as-new">Save as a new map</button>
+            {% else %}<button type="submit" class="btn btn-sm btn-success">Save</button>{% endif %}
+        </div>
+        <div class="col-12 text-muted small">Saves what the map shows, the layout and where the devices are now (including any you dragged).
+            Opening it later draws the current links with this arrangement. An attached map is listed on the site's page.</div>
+    </form>
+</div>
+</div>
+{% if map_maps %}<div class="small mb-2">Saved maps for {{ attach_location }}:
+    {% for m in map_maps %}<a href="{{ m.get_absolute_url }}"{% if saved_map and m.pk == saved_map.pk %} class="fw-bold"{% endif %}>{{ m.name }}</a>{% if not forloop.last %} &middot; {% endif %}{% endfor %}</div>{% endif %}
 
 <div id="topo-wrap">
     <svg id="topo-svg" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Topology map"></svg>
@@ -260,7 +300,9 @@
     graph.links.forEach(function (l) {
         var st = STATE_STYLE[l.state] || STATE_STYLE.documented;
         var g = el("g", {}, linkLayer);
-        l.path = el("path", {fill: "none", stroke: st.color, "stroke-width": st.width,
+        // A port-channel with several member links is drawn thicker.
+        var width = st.width + (l.members && l.members.length > 1 ? 2 : 0);
+        l.path = el("path", {fill: "none", stroke: st.color, "stroke-width": width,
                              "stroke-dasharray": st.dash || "none", "stroke-linecap": "round"}, g);
         if (l.changed === "new") {
             l.glow = el("path", {fill: "none", stroke: "#66bb6a", "stroke-width": 9, "stroke-opacity": 0.35}, g);
@@ -467,6 +509,7 @@
         row(t, "Kind", n.kind);
         row(t, "Role", n.role); row(t, "Model", n.model); row(t, "Platform", n.platform);
         row(t, "Location", n.location); row(t, "Mgmt IP", n.mgmt_ip); row(t, "Status", n.status);
+        if (n.stack_members && n.stack_members.length) { row(t, "Stack members", n.stack_members.join(", ")); }
         if (n.type === "device") {
             row(t, "Neighbor data", n.protocols && n.protocols.length ? n.protocols.join(", ").toUpperCase() : "none collected");
             row(t, "Last confirmed", fmtDate(n.collected_at));
@@ -491,6 +534,9 @@
         row(t, "End A", a.name + " " + (l.a_port || "?"), a.url || null);
         row(t, "End B", b.name + " " + (l.b_port || "?"), b.url || null);
         row(t, "State", l.state.replace("_", " ") + (l.changed ? " (" + l.changed + ")" : ""));
+        (l.members || []).forEach(function (m) {
+            row(t, "Member", (m.a_port || "?") + " \u2194 " + (m.b_port || "?") + " (" + m.state.replace("_", " ") + ")");
+        });
         row(t, "Sources", l.sources.map(function (s) { return s.toUpperCase(); }).join(", "));
         row(t, "Reported by", l.seen_from.join(", "));
         row(t, "Matched by", (l.matched_by || []).join(", "));
@@ -582,6 +628,25 @@
         });
         download(fileBase() + "_links.csv", new Blob([lines.join("\r\n") + "\r\n"], {type: "text/csv"}));
     });
+
+    // Layout choice: draw the same map again in another arrangement.
+    document.getElementById("topo-layout").addEventListener("change", function (ev) {
+        var url = new URL(window.location.href);
+        url.searchParams.set("layout", ev.target.value);
+        window.location.href = url.toString();
+    });
+    // Saving sends where every device is now.
+    var saveForm = document.getElementById("topo-save-form");
+    if (saveForm) {
+        var asNew = document.getElementById("topo-save-as-new");
+        if (asNew) { asNew.addEventListener("click", function () { document.getElementById("topo-save-new").value = "1"; }); }
+        saveForm.addEventListener("submit", function () {
+            var spots = {};
+            graph.nodes.forEach(function (n) { spots[n.id] = [Math.round(n.x * 10) / 10, Math.round(n.y * 10) / 10]; });
+            document.getElementById("topo-save-positions").value = JSON.stringify(spots);
+            try { window.localStorage.removeItem(mapKey); } catch (e) { /* ignore */ }
+        });
+    }
 
     applyView();
     // Fit once the browser has sized the SVG.

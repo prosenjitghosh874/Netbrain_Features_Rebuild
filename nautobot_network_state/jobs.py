@@ -14,6 +14,7 @@ from .collector.indexer import reindex
 from .collector.profiles import DATA_TYPES, DEFAULT_DATA_TYPES, PROFILES, classify_ports, get_profile
 from .health.checks import ALERT, CHECKS, LEVEL_CHOICES, checks_for
 from .models import ArpEntry, DeviceCollectionStatus, HealthCheckRun, HostLocation, StateSnapshot
+from .sshutil import error_summary, first_line
 
 name = "Network State"  # pylint: disable=invalid-name
 
@@ -47,6 +48,56 @@ def device_scope(devices=None, locations=None, roles=None, include_inactive=Fals
     return queryset.select_related("location", "platform").order_by("location__name", "name")
 
 
+def exclusion_reason(device, locations=None, roles=None, include_inactive=False, location_ids=None):
+    """Why device_scope() leaves this device out, in words for the job log. None if it is in scope."""
+    driver = device.platform.network_driver if device.platform else ""
+    if not device.platform:
+        return "it has no platform set in Nautobot"
+    if driver not in PROFILES:
+        return (f"its platform {device.platform.name} has network driver {driver or '(empty)'!r}, which the "
+                f"collector does not support (supported: {', '.join(sorted(PROFILES))})")
+    if device.primary_ip4_id is None and device.primary_ip6_id is None:
+        return "it has no primary IP in Nautobot, so there is no address to SSH to"
+    if device.device_type and "panorama" in (device.device_type.model or "").lower():
+        return "it is a Panorama management server, which has no ARP or routing table"
+    if not include_inactive and (device.status is None or device.status.name != "Active"):
+        return (f"its status is {device.status.name if device.status else '(none)'}, not Active (tick "
+                f"'Include inactive' to collect it anyway)")
+    if locations:
+        if location_ids is None:
+            location_ids = set()
+            for location in locations:
+                location_ids.update(location.descendants(include_self=True).values_list("pk", flat=True))
+        if device.location_id not in location_ids:
+            return f"it is at {device.location}, outside the locations chosen"
+    if roles and device.role_id not in {role.pk for role in roles}:
+        return f"its role {device.role} is not one of the roles chosen"
+    return None
+
+
+def log_excluded(logger, scope, devices=None, locations=None, roles=None, include_inactive=False, limit=50):
+    """Log, per device, why devices the user picked (or devices at the chosen locations) were left out."""
+    in_scope = {device.pk for device in scope}
+    if devices:
+        candidates = [device for device in devices if device.pk not in in_scope]
+    elif locations:
+        location_ids = set()
+        for location in locations:
+            location_ids.update(location.descendants(include_self=True).values_list("pk", flat=True))
+        candidates = list(Device.objects.filter(location__in=location_ids).exclude(pk__in=in_scope)
+                          .select_related("platform", "status", "device_type", "location", "role").order_by("name"))
+    else:
+        return 0
+    # Devices the user picked by name are warnings; other devices at a chosen site (patch panels, APs) are info.
+    log = logger.warning if devices else logger.info
+    for device in candidates[:limit]:
+        reason = exclusion_reason(device, locations, roles, include_inactive)
+        log("Skipped: %s.", reason or "it did not match the job filters", extra={"object": device})
+    if len(candidates) > limit:
+        log("%d more devices were skipped for the same kinds of reasons.", len(candidates) - limit)
+    return len(candidates)
+
+
 class _ScopeMixin:
     devices = MultiObjectVar(model=Device, required=False, description="Leave empty for all devices in scope.")
     locations = MultiObjectVar(model=Location, required=False, description="Includes child locations.")
@@ -65,6 +116,10 @@ class CollectNetworkState(_ScopeMixin, Job):
         description="Running config is optional: Golden Config backups are used for config search otherwise.",
     )
     update_config_index = BooleanVar(default=True, description="Re-index IPs in configs that changed.")
+    read_timeout = IntegerVar(required=False, min_value=10, max_value=1800, label="Read timeout (seconds)",
+                              description="How long to wait for each device reply, including the short waits after "
+                                          "login. Empty uses the app setting command_read_timeout (default 120). "
+                                          "Raise it for big stacks or slow links.")
 
     class Meta:
         name = "Collect Network State"
@@ -75,7 +130,7 @@ class CollectNetworkState(_ScopeMixin, Job):
 
     def run(  # pylint: disable=arguments-differ,too-many-arguments,too-many-locals
         self, *, devices=None, locations=None, roles=None, include_inactive=False, data_types=None,
-        update_config_index=True,
+        update_config_index=True, read_timeout=None,
     ):
         from .collector.runner import run_batch  # pylint: disable=import-outside-toplevel
         from .collector.store import save_snapshot, update_arp_entries, update_host_locations  # pylint: disable=import-outside-toplevel
@@ -83,6 +138,7 @@ class CollectNetworkState(_ScopeMixin, Job):
         cfg = app_settings()
         data_types = list(data_types or DEFAULT_DATA_TYPES)
         scope = list(device_scope(devices, locations, roles, include_inactive))
+        log_excluded(self.logger, scope, devices, locations, roles, include_inactive)
         if not scope:
             self.logger.warning("No devices matched. Devices need a supported platform network driver "
                                 "(%s), a primary IP and Active status.", ", ".join(sorted(PROFILES)))
@@ -90,7 +146,7 @@ class CollectNetworkState(_ScopeMixin, Job):
         self.logger.info("Collecting %s from %d devices in batches of %d.", ", ".join(data_types), len(scope),
                          cfg["batch_size"])
 
-        totals = {"ok": 0, "failed": 0, "snapshots": 0, "hosts_new": 0, "arp_new": 0}
+        totals = {"ok": 0, "partial": 0, "failed": 0, "snapshots": 0, "hosts_new": 0, "arp_new": 0}
         succeeded = []
         batch_size = max(int(cfg["batch_size"]), 1)
         for start in range(0, len(scope), batch_size):
@@ -106,7 +162,7 @@ class CollectNetworkState(_ScopeMixin, Job):
                     Device.objects.filter(pk__in=[d.pk for d in batch]),
                     data_types,
                     cfg["collect_vrf_arp"],
-                    cfg["command_read_timeout"],
+                    int(read_timeout or cfg["command_read_timeout"]),
                 )
             except Exception as err:  # pylint: disable=broad-except
                 self.logger.error("Batch %d failed to start: %s", start // batch_size + 1, err)
@@ -120,17 +176,20 @@ class CollectNetworkState(_ScopeMixin, Job):
                 result = multi_result[0]
                 if multi_result.failed or not isinstance(result.result, dict):
                     if result.exception is not None:
-                        error = f"{type(result.exception).__name__}: {result.exception}"
+                        error = error_summary(result.exception, limit=2000)
                     else:
                         error = str(result.result)
                     error = error.strip()[:2000] or "unknown error"
-                    self.logger.warning("Collection failed: %s", error.splitlines()[0], extra={"object": device})
+                    self.logger.warning("Collection failed: %s", first_line(error), extra={"object": device})
                     DeviceCollectionStatus.objects.filter(device=device).update(last_error=error)
                     totals["failed"] += 1
                     continue
                 data = result.result["data"]
                 for data_type, reason in result.result["skipped"].items():
                     self.logger.debug("Skipped %s: %s", data_type, reason, extra={"object": device})
+                errors = result.result.get("errors") or {}
+                for data_type, message in errors.items():
+                    self.logger.warning("Could not collect %s: %s", data_type, message, extra={"object": device})
                 for data_type, value in data.items():
                     totals["snapshots"] += int(save_snapshot(device, data_type, value, now))
                 profile = get_profile(device.platform.network_driver) or {}
@@ -144,8 +203,10 @@ class CollectNetworkState(_ScopeMixin, Job):
                 if "arp" in data:
                     created, _ = update_arp_entries(device, data["arp"], now, route_rows=data.get("routes"))
                     totals["arp_new"] += created
-                DeviceCollectionStatus.objects.filter(device=device).update(last_success=now, last_error="")
+                last_error = "\n".join(f"{k}: {v}" for k, v in errors.items())[:2000]
+                DeviceCollectionStatus.objects.filter(device=device).update(last_success=now, last_error=last_error)
                 totals["ok"] += 1
+                totals["partial"] += int(bool(errors))
                 succeeded.append(device)
             self.logger.info("Batch %d done: %d of %d devices processed so far.", start // batch_size + 1,
                              min(start + batch_size, len(scope)), len(scope))
@@ -155,7 +216,8 @@ class CollectNetworkState(_ScopeMixin, Job):
             self.logger.info("Config IP index: %d devices re-indexed (%d addresses); %d devices have no config "
                              "backup yet.", indexed, rows, len(missing))
 
-        summary = (f"{totals['ok']} devices collected, {totals['failed']} failed, {totals['snapshots']} changed "
+        partial = f" ({totals['partial']} with some commands missing)" if totals["partial"] else ""
+        summary = (f"{totals['ok']} devices collected{partial}, {totals['failed']} failed, {totals['snapshots']} changed "
                    f"tables stored, {totals['hosts_new']} new host locations, {totals['arp_new']} new ARP entries.")
         self.logger.info(summary)
         if totals["failed"] and not totals["ok"]:
@@ -260,6 +322,7 @@ class SiteHealthCheck(Job):
                 scope = chosen
             elif run.location:
                 scope = list(device_scope(locations=[run.location]))
+                log_excluded(self.logger, scope, locations=[run.location])
             else:
                 raise ValueError("Choose a site or at least one device.")
             if not scope:
@@ -301,6 +364,9 @@ class ResolveDNSNames(Job):
     only_missing = BooleanVar(default=True, description="Skip IPs that already have a name.")
     older_than_days = IntegerVar(default=7, min_value=0,
                                  description="Re-resolve names looked up more than this many days ago. 0 = all.")
+    dns_servers = StringVar(required=False, label="DNS servers",
+                            description="Comma-separated, for this run only. Empty uses the DNS servers set under "
+                                        "Admin > Configuration, section Network State (default 10.9.9.9).")
 
     class Meta:
         name = "Resolve DNS Names"
@@ -309,12 +375,22 @@ class ResolveDNSNames(Job):
         soft_time_limit = 2 * 60 * 60
         time_limit = 3 * 60 * 60
 
-    def run(self, *, locations=None, only_missing=True, older_than_days=7):  # pylint: disable=arguments-differ
+    def run(self, *, locations=None, only_missing=True, older_than_days=7, dns_servers=""):  # pylint: disable=arguments-differ
         from django.db.models import Q  # pylint: disable=import-outside-toplevel
 
-        from .dnslookup import resolve_many, save_names  # pylint: disable=import-outside-toplevel
+        from .dnslookup import CONFIG_HINT, clear_placeholders, resolve_many, save_names  # pylint: disable=import-outside-toplevel
+        from .dnslookup import _as_list  # pylint: disable=import-outside-toplevel
+        from .dnslookup import dns_servers as configured_dns  # pylint: disable=import-outside-toplevel
 
         cfg = app_settings()
+        servers = _as_list(dns_servers) or configured_dns(cfg)
+        if not servers:
+            self.logger.warning("No DNS servers are set, so Nautobot's own resolver is used. On Nautobot Cloud it "
+                                "does not know internal names. " + CONFIG_HINT)
+        cleared = clear_placeholders()
+        if cleared:
+            self.logger.info("Cleared %d cloud placeholder names (like ip-10-1-2-3.ec2.internal) stored earlier.",
+                             cleared)
         queryset = ArpEntry.objects.all()
         if locations:
             location_ids = set()
@@ -331,13 +407,18 @@ class ResolveDNSNames(Job):
         else:
             queryset = queryset.filter(stale)
         ips = sorted(set(queryset.values_list("ip_address", flat=True)))
-        self.logger.info("Resolving %d IPs with %s.", len(ips),
-                         ", ".join(cfg["dns_servers"]) if cfg["dns_servers"] else "the system resolvers")
-        named = 0
+        self.logger.info("Resolving %d IPs with %s.", len(ips), ", ".join(servers) if servers else "the system resolvers")
+        named, problems = 0, {}
         for start in range(0, len(ips), 2000):
             chunk = ips[start : start + 2000]
-            names = resolve_many(chunk, cfg["dns_servers"], float(cfg["dns_timeout"]), int(cfg["dns_workers"]))
+            names = resolve_many(chunk, servers, float(cfg["dns_timeout"]), int(cfg["dns_workers"]), problems)
             named += save_names(names)
+        if problems.get("placeholder"):
+            self.logger.warning("%d IPs only got a cloud placeholder name, which was not stored. " + CONFIG_HINT,
+                                problems["placeholder"])
+        if problems.get("error"):
+            self.logger.warning("%d lookups failed or timed out on %s. Check that the VPN lets Nautobot reach them "
+                                "on port 53.", problems["error"], ", ".join(servers) or "the system resolvers")
         summary = f"{len(ips)} IPs looked up, {named} have a DNS name."
         self.logger.info(summary)
         return summary

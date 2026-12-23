@@ -207,7 +207,10 @@ class IntentTest(SimpleTestCase):
     def test_multiword_site(self):
         req = parse_request("users at CA10 Fresno Office say wifi is slow", LOCATIONS, DEVICES)
         self.assertEqual(req.location_id, 3)
-        self.assertIn("cpu_memory", req.check_ids)
+        # "wifi" and "slow" are symptoms: the checks that explain them, with Level 2 to follow.
+        self.assertIn("flaps", req.check_ids)
+        self.assertIn("wan_bandwidth", req.check_ids)
+        self.assertTrue(req.escalate)
 
     def test_ambiguous_partial(self):
         req = parse_request("issue at tx0", LOCATIONS, DEVICES)
@@ -222,3 +225,89 @@ class IntentTest(SimpleTestCase):
         req = parse_request("everything is broken", LOCATIONS, DEVICES)
         self.assertFalse(req.resolved)
         self.assertTrue(req.error)
+
+
+class SmarterIntentTest(SimpleTestCase):
+    """Typos, spaced names, symptoms and interfaces, without any AI or outside service."""
+
+    LOCS = [(1, "ZIN110"), (2, "ZIN111"), (3, "AZ93")]
+    DEVS = [(11, "ZIN110-CORE", 1), (12, "ZIN110-ACCESS-01", 1), (21, "AZ93-CORE", 3), (22, "AZ93-ACCESS", 3)]
+
+    def parse(self, text):
+        return parse_request(text, self.LOCS, self.DEVS)
+
+    def test_spaced_site_name(self):
+        self.assertEqual(self.parse("network issue at zin 110").location_id, 1)
+
+    def test_letter_o_for_zero(self):
+        req = self.parse("issue at zin11O")
+        self.assertEqual(req.location_id, 1)
+        self.assertIn("Read 'zin11o' as site ZIN110.", req.notes)
+
+    def test_close_names_are_not_guessed(self):
+        # ZIN11 is as close to ZIN110 as to ZIN111: ask instead of guessing.
+        self.assertFalse(self.parse("issue at zin11").location_id and not self.parse("issue at zin11").candidates)
+
+    def test_device_typo_and_spaces(self):
+        self.assertEqual(self.parse("check zin110 cor").device_ids, [11])
+        self.assertEqual(self.parse("az93-acess errors").device_ids, [22])
+        self.assertEqual(self.parse("cpu on zin110 core").device_ids, [11])
+
+    def test_topic_typo(self):
+        req = self.parse("spaning tree at AZ93")
+        self.assertEqual(req.check_ids, ["stp"])
+
+    def test_symptoms(self):
+        req = self.parse("internet down at az93")
+        self.assertIn("internet_ping", req.check_ids)
+        self.assertIn("reboot", req.check_ids)
+        self.assertTrue(req.escalate)
+        self.assertIn("phones", " ".join(self.parse("phones choppy at AZ93").notes))
+
+    def test_interface_on_device(self):
+        req = self.parse("check utilization of Te1/1/1 on ZIN110-CORE")
+        self.assertEqual(req.device_ids, [11])
+        self.assertEqual(req.interfaces, ["TenGigabitEthernet1/1/1"])
+        self.assertEqual(req.check_ids, ["interface_usage"])
+        self.assertFalse(req.escalate)
+        self.assertEqual(self.parse("check po101 and gi 1/0/48 on zin110 core").interfaces,
+                         ["Port-channel101", "GigabitEthernet1/0/48"])
+
+    def test_interface_without_device_asks(self):
+        req = self.parse("check Te1/1/1 at ZIN110")
+        self.assertIn("Which device", req.error)
+
+    def test_not_interfaces(self):
+        from nautobot_network_state.health.intent import find_interfaces  # pylint: disable=import-outside-toplevel
+
+        self.assertEqual(find_interfaces("ap 3 at AZ93-CORE, level 2"), [])
+
+
+class InterfaceUsageCheckTest(SimpleTestCase):
+    def _ctx(self, targets, first, second=None):
+        return c.DeviceContext(name="core", platform="cisco_ios", outputs={c.SHOW_INTERFACES: first},
+                               second={c.SHOW_INTERFACES: second} if second else {}, sample_seconds=30,
+                               targets=targets)
+
+    def test_usage_and_errors(self):
+        first = fixture("hc_show_interfaces.txt")
+        second = fixture("hc_show_interfaces_2.txt")
+        names = list(p.parse_interfaces(first))
+        rows = c.CHECKS_BY_ID["interface_usage"].run(self._ctx([names[0], "Te9/9/9"], first, second))
+        texts = " ".join(r["message"] for r in rows)
+        self.assertIn(names[0], texts)
+        self.assertIn("was not found on this device", texts)
+        self.assertTrue(any("in " in r["message"] and "out " in r["message"] for r in rows))
+
+    def test_abbreviation_matches(self):
+        text = ("TenGigabitEthernet1/1/1 is up, line protocol is up (connected)\n"
+                "  Description: to ACCESS-01\n  MTU 1500 bytes, BW 10000000 Kbit/sec, DLY 10 usec,\n"
+                "  5 minute input rate 9500000000 bits/sec, 700000 packets/sec\n"
+                "  5 minute output rate 1200000000 bits/sec, 100000 packets/sec\n")
+        rows = c.CHECKS_BY_ID["interface_usage"].run(self._ctx(["Te1/1/1"], text))
+        self.assertEqual(rows[0]["status"], "alert")  # 95% in
+        self.assertIn("in 9.5 Gbit/s (95.0%)", rows[0]["message"])
+
+    def test_not_in_levels(self):
+        self.assertNotIn("interface_usage", [x.id for x in c.checks_for([1, 2])])
+        self.assertIn("interface_usage", [x.id for x in c.checks_for([], ["interface_usage"])])

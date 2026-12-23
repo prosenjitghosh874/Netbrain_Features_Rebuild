@@ -1,6 +1,9 @@
 """Forms for the Site Health Check page and the One-IP Table filters."""
 
+from datetime import timedelta
+
 from django import forms
+from django.utils import timezone
 from nautobot.apps.forms import (
     BootstrapMixin,
     DynamicModelChoiceField,
@@ -13,6 +16,7 @@ from nautobot.dcim.models import Device, Location
 
 from .health.checks import CHECKS, LEVEL_CHOICES
 from .models import ArpEntry
+from .topology.layout import STYLES
 
 django_forms = forms
 
@@ -36,6 +40,9 @@ class HealthCheckForm(BootstrapMixin, forms.Form):
         widget=forms.CheckboxSelectMultiple,
     )
     escalate = forms.BooleanField(required=False, initial=True, label="Run Level 2 if Level 1 finds an alert")
+    # Filled from the "I understood" step of a typed request.
+    interfaces = forms.CharField(required=False, widget=forms.HiddenInput)
+    confirm = forms.BooleanField(required=False, widget=forms.HiddenInput)
 
 
 class OneIPFilterForm(NautobotFilterForm):
@@ -58,6 +65,9 @@ class OneIPFilterForm(NautobotFilterForm):
     )
 
 
+AS_OF_IS_NOW = timedelta(minutes=15)
+
+
 class TopologyMapForm(BootstrapMixin, forms.Form):
     """What to draw: a site (with its child locations) or the neighborhood of one device, now or at a past date."""
 
@@ -77,11 +87,30 @@ class TopologyMapForm(BootstrapMixin, forms.Form):
                                      input_formats=["%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M", "%Y-%m-%d"],
                                      help_text="Optional. Links that appeared or disappeared since this date.")
     endpoints = forms.BooleanField(required=False, label="Show APs, phones and hosts")
+    layout = forms.ChoiceField(choices=STYLES, required=False, initial="layered", label="Layout",
+                               widget=StaticSelect2, help_text="How the devices are arranged. Drag any device "
+                               "afterwards.")
 
     def clean(self):
         data = super().clean()
         if data.get("location") and data.get("device"):
             raise forms.ValidationError("Pick a site or a device, not both.")
+        # "As of" now (or later, e.g. a local time read in the server's UTC zone) means the live map with cables.
+        if data.get("as_of") and data["as_of"] >= timezone.now() - AS_OF_IS_NOW:
+            data["as_of"] = None
+            data["as_of_was_now"] = True
         if data.get("as_of") and data.get("compare_to") and data["compare_to"] >= data["as_of"]:
             raise forms.ValidationError("'Compare with' must be earlier than 'As of'.")
         return data
+
+
+class SaveTopologyMapForm(forms.Form):
+    """Save the map on screen, or the changes to a saved map."""
+
+    name = forms.CharField(max_length=200)
+    description = forms.CharField(max_length=500, required=False)
+    attach = forms.BooleanField(required=False, label="Attach to the site")
+    query = forms.CharField(max_length=2000, widget=forms.HiddenInput)
+    positions = forms.CharField(required=False, widget=forms.HiddenInput)
+    saved = forms.UUIDField(required=False, widget=forms.HiddenInput)
+    as_new = forms.BooleanField(required=False, widget=forms.HiddenInput)

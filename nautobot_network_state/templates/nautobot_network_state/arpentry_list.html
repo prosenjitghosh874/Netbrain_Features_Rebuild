@@ -19,3 +19,19 @@
            title="Runs the Resolve DNS Names job">Resolve All DNS</a>
     {% endif %}
 {% endblock buttons %}
+
+{% block content %}
+    {% if dns_servers_missing %}
+        <div class="alert alert-warning">
+            DNS names: no DNS servers are set, so Resolve DNS asks Nautobot's own resolver, which does not know your
+            internal names (on Nautobot Cloud it only returns placeholders like <code>ip-10-1-2-3.ec2.internal</code>,
+            which are not stored). Set them in <a href="/admin/constance/config/">Admin &gt; Configuration</a>,
+            section <em>Network State</em>.
+        </div>
+    {% else %}
+        <p class="small text-muted mb-8">Resolve DNS asks {{ dns_servers|join:", " }}.
+            {% if request.user.is_superuser %}<a href="/admin/constance/config/">Change</a>{% else %}An administrator
+            can change this under Admin &gt; Configuration.{% endif %}</p>
+    {% endif %}
+    {{ block.super }}
+{% endblock content %}

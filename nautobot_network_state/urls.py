@@ -24,6 +24,9 @@ urlpatterns = [
     path("health-check/", views.HealthCheckView.as_view(), name="health_check"),
     path("health-check/runs/<uuid:pk>/", views.HealthCheckRunView.as_view(), name="health_check_run"),
     path("topology/", views.TopologyMapView.as_view(), name="topology_map"),
+    path("topology/save/", views.SaveTopologyMapView.as_view(), name="save_map"),
+    path("topology/maps/", views.SavedTopologyMapListView.as_view(), name="saved_maps"),
+    path("topology/maps/<uuid:pk>/delete/", views.SavedTopologyMapDeleteView.as_view(), name="delete_map"),
     path("device/<uuid:pk>/network-state/", views.DeviceNetworkStateTabView.as_view(), name="device_tab"),
 ]
 urlpatterns += router.urls

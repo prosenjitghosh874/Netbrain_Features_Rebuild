@@ -1,0 +1,20 @@
+Switch  FAN 1 FAN 2 FAN 3
+-------------------------
+  1     OK    OK    OK
+  2     OK    OK    OK
+
+SW  PID                 Serial#     Status           Sys Pwr  PoE Pwr  Watts
+--  ------------------  ----------  ---------------  -------  -------  -----
+1A  PWR-C1-715WAC       DCB1234ABC  OK               Good     Good     715
+1B  Not Present
+2A  PWR-C1-715WAC       DCB1234ABD  OK               Good     Good     715
+2B  PWR-C1-715WAC       DCB1234ABE  No Input Power   Bad      Bad      715
+
+Switch   Ser.Num  Status    Sys Pwr   PoE Pwr  Watts
+------   -------  -------   -------   -------  -----
+
+Switch 1: SYSTEM TEMPERATURE is OK
+Inlet Temperature Value: 33 Degree Celsius
+Temperature State: GREEN
+Yellow Threshold : 46 Degree Celsius
+Red Threshold    : 56 Degree Celsius
