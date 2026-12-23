@@ -140,6 +140,18 @@ devices, using the device role, then the name (`-RTR-`, `-FW-`, `-CORE-`, `-DIST
 Wide rows wrap. Drag devices to tidy up: positions are kept in your browser for that map, and *Reset layout* forgets
 them. The links table under the map lists every link, problems first.
 
+Other layouts, picked in the form or from the list above the map (the same devices and links, arranged
+differently): *Tree, top-down* (each device under the device above it, starting from the router or core; WAN
+circuits above the root), *Tree, left to right*, *Circular* (rings around the root, one ring per hop) and *Organic*
+(a spring layout: linked devices pull together). All are deterministic, so the same data gives the same picture.
+
+**Saved maps.** *Save map* keeps what the map shows (site, or device and hops, and whether APs are drawn), the layout
+and where every device is, including any you dragged. Tick *Attach to <site>* to list it on the site's page under
+*Topology maps*. Opening a saved map draws the current links with the saved arrangement; devices added since are
+placed by the layout and named in a note. *Save changes* updates it, *Save as a new map* copies it. All saved maps are
+under *Apps > Network State > Saved Topology Maps*. Permissions are the usual Nautobot ones for
+*saved topology map* (view, add, change, delete).
+
 **Past dates and changes.** *As of* draws CDP/LLDP as stored at that time (90 days by default); Nautobot keeps no
 cable history, so cables are not drawn for past dates. An *As of* within 15 minutes of now, or later, counts as
 now (dates are read in the server time zone, often UTC), so cables stay on the map. *Compare with* marks links that appeared (NEW) or disappeared
@@ -182,7 +194,7 @@ The page shows the config date on every hit.
 ## Install on Nautobot Cloud
 
 1. Build the package (or download it from the pull request / release): `python -m build --sdist` gives
-   `dist/nautobot_network_state-0.6.0.tar.gz`.
+   `dist/nautobot_network_state-0.7.0.tar.gz`.
 2. In the Nautobot Cloud console open the instance, **Apps > Install Apps > Custom > Uploaded Package**, and drop in
    the `.tar.gz`. Module name: `nautobot_network_state`.
 3. In **Configure App** you can leave everything empty to use the defaults, or paste for example:

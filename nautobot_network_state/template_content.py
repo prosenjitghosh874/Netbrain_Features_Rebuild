@@ -1,5 +1,6 @@
 """Network State tab on the Device page, and Topology Map buttons on Device and Location pages."""
 
+from django.template.loader import render_to_string
 from django.urls import reverse
 from django.utils.html import format_html
 from nautobot.apps.ui import DistinctViewTab, TemplateExtension
@@ -45,6 +46,19 @@ class LocationTopologyButton(TemplateExtension):  # pylint: disable=abstract-met
         location = self.context["object"]
         url = reverse("plugins:nautobot_network_state:topology_map") + f"?location={location.pk}"
         return _map_button(url, "Every device at this location")
+
+    def right_page(self):
+        """Saved maps attached to this site."""
+        from .models import SavedTopologyMap  # pylint: disable=import-outside-toplevel
+
+        user = self.context["request"].user
+        if not user.has_perm("nautobot_network_state.view_savedtopologymap"):
+            return ""
+        maps = list(SavedTopologyMap.objects.restrict(user, "view").filter(location=self.context["object"]))
+        if not maps:
+            return ""
+        return render_to_string("nautobot_network_state/inc/location_maps.html",
+                                {"maps": maps, "location": self.context["object"]})
 
 
 template_extensions = [DeviceNetworkStateTab, LocationTopologyButton]

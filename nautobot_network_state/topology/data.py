@@ -248,7 +248,8 @@ def expand_by_hops(user, start_ids, hops, as_of=None, include_cables=True):
     return reached
 
 
-def build_map(user, scope_ids, as_of=None, compare_to=None, include_endpoints=False, highlight=None):
+def build_map(user, scope_ids, as_of=None, compare_to=None, include_endpoints=False, highlight=None,
+              style="layered"):
     """Graph with layout for the devices in scope_ids, plus warnings and data freshness."""
     warnings = []
     # Stack members (virtual chassis, or "<name>-StackN" devices) are drawn as one switch.
@@ -351,7 +352,7 @@ def build_map(user, scope_ids, as_of=None, compare_to=None, include_endpoints=Fa
     if lags:
         bundle_lags(graph, lags)
 
-    layout(graph)
+    layout(graph, style=style)
 
     in_scope = [n for n in graph["nodes"] if n.get("in_scope")]
     never = sorted(n["name"] for n in in_scope if n.get("never_collected") and n.get("has_platform"))

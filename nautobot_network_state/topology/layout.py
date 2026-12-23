@@ -1,9 +1,13 @@
-"""Place map nodes in tiers, top to bottom: WAN circuits and outside neighbors, firewalls and routers, core,
+"""Place map nodes. The default "layered" style puts them in tiers, top to bottom: WAN circuits and outside neighbors, firewalls and routers, core,
 distribution, access, then APs and other end devices. Pure Python, deterministic (same data, same picture).
 
 Each node gets "tier", "x" and "y". The page lets people drag nodes afterwards and remembers their positions.
+
+Other styles, as NetBrain offered them: "tree" (top-down), "tree_lr" (left to right), "circular" (rings around the
+top device) and "organic" (spring layout: linked devices pull together, all devices push apart).
 """
 
+import math
 from collections import deque
 
 from .graph import ENDPOINT_KINDS, KIND_TIER
@@ -86,8 +90,26 @@ def assign_tiers(nodes, links):
     return {node_id: remap[tier] for node_id, tier in tiers.items()}
 
 
-def layout(graph, max_per_row=MAX_PER_ROW):
+STYLES = (
+    ("layered", "Layered (by role)"),
+    ("tree", "Tree, top-down"),
+    ("tree_lr", "Tree, left to right"),
+    ("circular", "Circular"),
+    ("organic", "Organic (spring)"),
+)
+TREE_X, TREE_Y = 150, 140  # sibling and level spacing in the top-down tree
+LR_X, LR_Y = 260, 74  # level and sibling spacing in the left-to-right tree
+RING_GAP, RING_SPACING = 190, 120  # distance between rings; minimum arc length per node
+
+
+def layout(graph, max_per_row=MAX_PER_ROW, style="layered"):
     """Set tier, x and y on every node of graph (in place) and return the graph."""
+    if style in ("tree", "tree_lr", "circular", "organic") and graph["nodes"]:
+        return _other_layout(graph, style)
+    return _layered(graph, max_per_row)
+
+
+def _layered(graph, max_per_row=MAX_PER_ROW):
     all_nodes, links = graph["nodes"], graph["links"]
     if not all_nodes:
         return graph
@@ -167,3 +189,195 @@ def layout(graph, max_per_row=MAX_PER_ROW):
             gap = WRAP_GAP if chunk_index < len(chunks) - 1 else ROW_GAP
             y += max(gap, deepest + 60) if deepest else gap
     return graph
+
+
+# ------------------------------------------------------------------------------------------- other styles
+
+def _spanning_forest(nodes, links):
+    """(roots, children) for a tree drawing. Each connected group gets one root: its in-scope device in the highest
+    tier (router or core first), most links first."""
+    adj = _neighbors(nodes, links)
+    tiers = assign_tiers(nodes, links)
+    by_id = {n["id"]: n for n in nodes}
+    for node in nodes:
+        node["tier"] = tiers[node["id"]]
+
+    def name(node_id):
+        return by_id[node_id].get("name", "").lower()
+
+    order = sorted(nodes, key=lambda n: (not n.get("in_scope"), tiers[n["id"]], -len(adj[n["id"]]), name(n["id"])))
+    seen, roots, children = set(), [], {n["id"]: [] for n in nodes}
+    for start in order:
+        if start["id"] in seen:
+            continue
+        roots.append(start["id"])
+        seen.add(start["id"])
+        reachable = {n for n in adj[start["id"]] if n not in seen}
+        # Grow the tree top tier first: each new device hangs under a neighbour already in the tree, preferably
+        # the closest one above it (access under distribution, not under the router it also links to).
+        while reachable:
+            node_id = min(reachable, key=lambda i: (tiers[i], name(i)))
+            reachable.discard(node_id)
+            parents = [n for n in adj[node_id] if n in seen]
+            above = [n for n in parents if tiers[n] < tiers[node_id]]
+            pool = above or parents
+            parent = min(pool, key=lambda n: (-tiers[n] if above else abs(tiers[n] - tiers[node_id]),
+                                               len(children[n]), name(n)))
+            children[parent].append(node_id)
+            seen.add(node_id)
+            reachable |= {n for n in adj[node_id] if n not in seen}
+    for kids in children.values():
+        kids.sort(key=lambda i: (by_id[i].get("kind") in ENDPOINT_KINDS, -len(children[i]), name(i)))
+    return roots, children
+
+
+def _leaf_counts(roots, children):
+    counts = {}
+
+    def count(node_id):
+        counts[node_id] = sum(count(c) for c in children[node_id]) or 1
+        return counts[node_id]
+
+    for root in roots:
+        count(root)
+    return counts
+
+
+def _tree_slots(roots, children):
+    """{node id: (depth, slot)}: slot is the horizontal position in sibling units, parents centred over their
+    children, groups side by side."""
+    counts = _leaf_counts(roots, children)
+    out = {}
+
+    def place(node_id, depth, left):
+        kids = children[node_id]
+        if not kids:
+            out[node_id] = (depth, left)
+            return
+        cursor = left
+        for child in kids:
+            place(child, depth + 1, cursor)
+            cursor += counts[child]
+        out[node_id] = (depth, (out[kids[0]][1] + out[kids[-1]][1]) / 2)
+
+    left = 0
+    for root in roots:
+        place(root, 0, left)
+        left += counts[root] + 1  # a gap between separate groups
+    return out
+
+
+def _other_layout(graph, style):
+    nodes, links = graph["nodes"], graph["links"]
+    roots, children = _spanning_forest(nodes, links)
+    by_id = {n["id"]: n for n in nodes}
+    if style in ("tree", "tree_lr"):
+        # WAN circuits and providers hanging off the root are drawn above it (or to its left), not below.
+        above = {c for r in roots for c in children[r] if by_id[c]["tier"] < by_id[r]["tier"] and not children[c]}
+        ups_of = {r: [c for c in children[r] if c in above] for r in roots}
+        for root in roots:
+            children[root] = [c for c in children[root] if c not in above]
+        slots = _tree_slots(roots, children)
+        for root in roots:
+            ups = ups_of[root]
+            for number, up in enumerate(ups):
+                slots[up] = (-1, slots[root][1] + number - (len(ups) - 1) / 2)
+        for node_id, (depth, slot) in slots.items():
+            node = by_id[node_id]
+            if style == "tree":
+                node["x"], node["y"] = round(slot * TREE_X, 1), depth * TREE_Y
+            else:
+                node["x"], node["y"] = depth * LR_X, round(slot * LR_Y, 1)
+        return graph
+    if style == "circular":
+        _radial(roots, children, by_id)
+        return graph
+    _layered(graph)  # a tidy start for the spring layout, so the result is the same every time
+    _organic(nodes, links)
+    return graph
+
+
+def _radial(roots, children, by_id):
+    """Each group as rings around its root: one ring per hop, each subtree in its own slice of the circle."""
+    counts = _leaf_counts(roots, children)
+    offset_x = 0.0
+    for root in roots:
+        depth_sizes = {}
+
+        def measure(node_id, depth):
+            depth_sizes[depth] = depth_sizes.get(depth, 0) + 1
+            for child in children[node_id]:
+                measure(child, depth + 1)
+
+        measure(root, 0)
+        # Each ring is big enough for its nodes, and further out than the ring inside it.
+        radius, radii = 0.0, {0: 0.0}
+        for depth in sorted(depth_sizes)[1:]:
+            radius = max(radius + RING_GAP, depth_sizes[depth] * RING_SPACING / (2 * math.pi))
+            radii[depth] = radius
+        positions = {}
+
+        def place(node_id, depth, start, end):
+            angle = (start + end) / 2
+            positions[node_id] = (radii[depth] * math.cos(angle), radii[depth] * math.sin(angle))
+            kids, cursor = children[node_id], start
+            span = end - start
+            for child in kids:
+                share = span * counts[child] / max(counts[node_id], 1)
+                place(child, depth + 1, cursor, cursor + share)
+                cursor += share
+
+        place(root, 0, -math.pi / 2, 3 * math.pi / 2)
+        outer = max(radii.values())
+        for node_id, (x, y) in positions.items():
+            by_id[node_id]["x"] = round(offset_x + outer + x, 1)
+            by_id[node_id]["y"] = round(outer + y, 1)
+        offset_x += 2 * outer + RING_GAP
+
+
+def _organic(nodes, links, iterations=None):
+    """Fruchterman-Reingold spring layout from the current x, y. Deterministic: no randomness."""
+    count = len(nodes)
+    if count < 2:
+        return
+    ideal = 170.0
+    iterations = iterations or max(40, min(250, 40000 // count))
+    pos = [[float(n.get("x", 0)), float(n.get("y", 0))] for n in nodes]
+    index = {n["id"]: i for i, n in enumerate(nodes)}
+    edges = {(min(index[l["a"]], index[l["b"]]), max(index[l["a"]], index[l["b"]]))
+             for l in links if l["a"] in index and l["b"] in index and l["a"] != l["b"]}
+    temperature = ideal * 2
+    for step in range(iterations):
+        disp = [[0.0, 0.0] for _ in nodes]
+        for i in range(count):
+            xi, yi = pos[i]
+            for j in range(i + 1, count):
+                dx, dy = xi - pos[j][0], yi - pos[j][1]
+                dist2 = dx * dx + dy * dy
+                if dist2 < 1e-6:
+                    dx, dy, dist2 = (i - j) * 0.1, 0.1, 0.02
+                force = ideal * ideal / dist2  # repulsion, divided by distance once more to get a unit vector
+                disp[i][0] += dx * force
+                disp[i][1] += dy * force
+                disp[j][0] -= dx * force
+                disp[j][1] -= dy * force
+        for i, j in edges:
+            dx, dy = pos[i][0] - pos[j][0], pos[i][1] - pos[j][1]
+            dist = math.sqrt(dx * dx + dy * dy) or 0.01
+            force = dist / ideal  # attraction dist^2/k, divided by dist for the unit vector
+            disp[i][0] -= dx * force
+            disp[i][1] -= dy * force
+            disp[j][0] += dx * force
+            disp[j][1] += dy * force
+        for i in range(count):
+            dx, dy = disp[i]
+            length = math.sqrt(dx * dx + dy * dy)
+            if length > 0:
+                limit = min(length, temperature)
+                pos[i][0] += dx / length * limit
+                pos[i][1] += dy / length * limit
+        temperature = max(2.0, ideal * 2 * (1 - (step + 1) / iterations))
+    min_x = min(p[0] for p in pos)
+    min_y = min(p[1] for p in pos)
+    for node, (x, y) in zip(nodes, pos):
+        node["x"], node["y"] = round(x - min_x, 1), round(y - min_y, 1)

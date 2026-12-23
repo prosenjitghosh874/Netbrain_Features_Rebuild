@@ -16,6 +16,7 @@ from nautobot.dcim.models import Device, Location
 
 from .health.checks import CHECKS, LEVEL_CHOICES
 from .models import ArpEntry
+from .topology.layout import STYLES
 
 django_forms = forms
 
@@ -86,6 +87,9 @@ class TopologyMapForm(BootstrapMixin, forms.Form):
                                      input_formats=["%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M", "%Y-%m-%d"],
                                      help_text="Optional. Links that appeared or disappeared since this date.")
     endpoints = forms.BooleanField(required=False, label="Show APs, phones and hosts")
+    layout = forms.ChoiceField(choices=STYLES, required=False, initial="layered", label="Layout",
+                               widget=StaticSelect2, help_text="How the devices are arranged. Drag any device "
+                               "afterwards.")
 
     def clean(self):
         data = super().clean()
@@ -98,3 +102,15 @@ class TopologyMapForm(BootstrapMixin, forms.Form):
         if data.get("as_of") and data.get("compare_to") and data["compare_to"] >= data["as_of"]:
             raise forms.ValidationError("'Compare with' must be earlier than 'As of'.")
         return data
+
+
+class SaveTopologyMapForm(forms.Form):
+    """Save the map on screen, or the changes to a saved map."""
+
+    name = forms.CharField(max_length=200)
+    description = forms.CharField(max_length=500, required=False)
+    attach = forms.BooleanField(required=False, label="Attach to the site")
+    query = forms.CharField(max_length=2000, widget=forms.HiddenInput)
+    positions = forms.CharField(required=False, widget=forms.HiddenInput)
+    saved = forms.UUIDField(required=False, widget=forms.HiddenInput)
+    as_new = forms.BooleanField(required=False, widget=forms.HiddenInput)

@@ -248,3 +248,32 @@ class HealthCheckResult(BaseModel):
 
     def __str__(self):
         return f"{self.device_name} {self.check_name}: {self.status}"
+
+
+class SavedTopologyMap(BaseModel):
+    """A Topology Map someone saved: what it shows (site or device and hops), its layout style and the positions
+    devices were dragged to. Opening it draws the current data with those positions. It can be attached to a site,
+    which lists it on the site's page."""
+
+    name = models.CharField(max_length=200)
+    description = models.CharField(max_length=500, blank=True)
+    location = models.ForeignKey("dcim.Location", on_delete=models.SET_NULL, null=True, blank=True,
+                                 related_name="+", help_text="Site the map is attached to, if any.")
+    params = models.JSONField(default=dict, blank=True,
+                              help_text="What the map shows: location or device, hops, endpoints.")
+    style = models.CharField(max_length=20, default="layered")
+    positions = models.JSONField(default=dict, blank=True, help_text="{node id: [x, y]} as arranged when saved.")
+    created = models.DateTimeField(auto_now_add=True)
+    last_updated = models.DateTimeField(auto_now=True)
+    created_by = models.CharField(max_length=150, blank=True)
+    updated_by = models.CharField(max_length=150, blank=True)
+
+    class Meta:
+        ordering = ["name"]
+        verbose_name = "saved topology map"
+
+    def __str__(self):
+        return self.name
+
+    def get_absolute_url(self, api=False):
+        return reverse("plugins:nautobot_network_state:topology_map") + f"?saved={self.pk}"

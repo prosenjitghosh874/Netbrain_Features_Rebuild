@@ -1,12 +1,15 @@
 """UI views: Host Lookup (One IP Table), Config IP Search, the Device tab, and read-only list/detail views."""
 
+import json
 from collections import OrderedDict
+from urllib.parse import urlencode
 
 from django.contrib import messages
 from django.contrib.auth.mixins import PermissionRequiredMixin
+from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
 from django.shortcuts import get_object_or_404, redirect, render
-from django.http import StreamingHttpResponse
+from django.http import QueryDict, StreamingHttpResponse
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
@@ -28,6 +31,7 @@ from .health.intent import parse_request
 from .health.report import text_report
 from .lookup import config_ip_search, host_lookup
 from .one_ip import annotate_one_ip
+from .topology.layout import STYLES
 
 
 class HostLookupView(PermissionRequiredMixin, View):
@@ -381,12 +385,19 @@ class TopologyMapView(PermissionRequiredMixin, View):
         from .topology.data import MAX_DEVICES, build_map, expand_by_hops  # pylint: disable=import-outside-toplevel
         from .topology.graph import LINK_STATES, STATE_LABELS  # pylint: disable=import-outside-toplevel
 
-        form = TopologyMapForm(request.GET or None)
+        query, saved = request.GET.copy(), None
+        if query.get("saved"):
+            saved = _saved_map(request, query["saved"])
+            if saved is None:
+                messages.error(request, "That saved map does not exist or you cannot view it.")
+                return redirect("plugins:nautobot_network_state:saved_maps")
+            query = saved_map_query(saved, query)
+        form = TopologyMapForm(query or None)
         legend = [(state, STATE_LABELS[state], text) for state, text in LINK_STATES.items()
-                  if state != "gone" or request.GET.get("compare_to")]
+                  if state != "gone" or query.get("compare_to")]
         context = {"title": "Topology Map", "form": form, "graph": None, "error": "", "legend": legend,
-                   "max_devices": MAX_DEVICES}
-        if not request.GET or not form.is_valid():
+                   "max_devices": MAX_DEVICES, "saved_map": saved, "styles": STYLES}
+        if not query or not form.is_valid():
             return render(request, self.template_name, context)
         data = form.cleaned_data
         location, device = data.get("location"), data.get("device")
@@ -412,23 +423,168 @@ class TopologyMapView(PermissionRequiredMixin, View):
             context["error"] = (f"{label} has {len(scope)} devices; a map shows at most {MAX_DEVICES}. "
                                 f"Pick a smaller location or start from a device.")
             return render(request, self.template_name, context)
+        style = data.get("layout") or "layered"
         graph = build_map(request.user, scope, as_of=data.get("as_of"), compare_to=data.get("compare_to"),
-                          include_endpoints=data.get("endpoints", False), highlight=device.pk if device else None)
+                          include_endpoints=data.get("endpoints", False), highlight=device.pk if device else None,
+                          style=style)
+        positions_used = False
+        if saved and saved.style == style and saved.positions:
+            positions_used = apply_positions(graph, saved.positions)
         if data.get("as_of_was_now"):
             graph["warnings"].insert(0, f"'As of' was now or later (dates are read in the server time zone, "
                                         f"{timezone.get_current_timezone_name()}), so the map shows the current "
                                         f"state, Nautobot cables included.")
-        params = request.GET.copy()
+        params = query.copy()
+        params.pop("saved", None)
+        if saved:
+            new_nodes = len(graph["nodes"]) - positions_used
+            if saved.style != style:
+                graph["warnings"].insert(0, f"Showing the saved map in the {dict(STYLES).get(style, style)} layout. "
+                                            f"Its saved arrangement is for {dict(STYLES).get(saved.style)}.")
+            elif saved.positions and new_nodes > 0:
+                graph["warnings"].insert(0, f"{new_nodes} device(s) are new since the map was saved and were placed "
+                                            f"by the layout. Drag them where you want and save the changes.")
+        attach_location = location or (device.location if device else None)
         context.update({
+            "style": style,
+            "attach_location": attach_location,
+            "save_query": json.dumps(_map_query(params)),
+            "map_maps": _attached_maps(request, attach_location),
             "graph": graph,
             "scope_label": label,
             "as_of": data.get("as_of"),
             "compare_to": data.get("compare_to"),
-            "map_key": params.urlencode(),
+            "map_key": (f"saved:{saved.pk}:{saved.last_updated:%s}:{style}" if saved else params.urlencode()),
             "link_rows": _link_rows(graph),
             "node_count": len(graph["nodes"]),
         })
         return render(request, self.template_name, context)
+
+
+MAP_PARAMS = ("location", "device", "hops", "endpoints")
+
+
+def _map_query(params):
+    """The part of the map's URL that says what it shows (not the dates or the layout)."""
+    return {key: params.get(key) for key in MAP_PARAMS if params.get(key)}
+
+
+def saved_map_query(saved, request_query):
+    """GET parameters that draw a saved map; dates and a different layout may come from the request."""
+    query = QueryDict(mutable=True)
+    for key, value in (saved.params or {}).items():
+        if key in MAP_PARAMS and value not in (None, ""):
+            query[key] = str(value)
+    query["layout"] = request_query.get("layout") or saved.style
+    for key in ("as_of", "compare_to"):
+        if request_query.get(key):
+            query[key] = request_query[key]
+    query["saved"] = str(saved.pk)
+    return query
+
+
+def apply_positions(graph, positions):
+    """Put nodes where they were when the map was saved. Returns how many nodes were placed."""
+    placed = 0
+    for node in graph["nodes"]:
+        spot = positions.get(str(node["id"]))
+        if isinstance(spot, (list, tuple)) and len(spot) == 2:
+            try:
+                node["x"], node["y"] = float(spot[0]), float(spot[1])
+            except (TypeError, ValueError):
+                continue
+            placed += 1
+    return placed
+
+
+def _saved_map(request, pk):
+    try:
+        return models.SavedTopologyMap.objects.restrict(request.user, "view").select_related("location").get(pk=pk)
+    except (models.SavedTopologyMap.DoesNotExist, ValueError, ValidationError):
+        return None
+
+
+def _attached_maps(request, location):
+    if location is None or not request.user.has_perm("nautobot_network_state.view_savedtopologymap"):
+        return []
+    return list(models.SavedTopologyMap.objects.restrict(request.user, "view").filter(location=location))
+
+
+class SaveTopologyMapView(PermissionRequiredMixin, View):
+    """Save the map on screen as a new saved map, or save the changes to the saved map it came from."""
+
+    permission_required = ["nautobot_network_state.view_savedtopologymap"]
+
+    def post(self, request):
+        form = forms.SaveTopologyMapForm(request.POST)
+        if not form.is_valid():
+            messages.error(request, "Could not save the map: " + "; ".join(
+                f"{k}: {' '.join(v)}" for k, v in form.errors.items()))
+            return redirect(request.META.get("HTTP_REFERER") or "plugins:nautobot_network_state:topology_map")
+        data = form.cleaned_data
+        try:
+            params = _map_query(json.loads(data["query"]))
+            positions = json.loads(data["positions"] or "{}")
+        except (TypeError, ValueError):
+            messages.error(request, "Could not save the map: the page sent damaged data. Reload and try again.")
+            return redirect("plugins:nautobot_network_state:topology_map")
+        check = TopologyMapForm(dict(params))
+        if not params or not check.is_valid():
+            messages.error(request, "Could not save the map: draw a map of a site or around a device first.")
+            return redirect("plugins:nautobot_network_state:topology_map")
+        style = request.POST.get("style") or "layered"
+        if style not in dict(STYLES):
+            style = "layered"
+        clean_positions = {}
+        for key, spot in (positions.items() if isinstance(positions, dict) else []):
+            if isinstance(spot, list) and len(spot) == 2 and all(isinstance(v, (int, float)) for v in spot):
+                clean_positions[str(key)[:100]] = [round(spot[0], 1), round(spot[1], 1)]
+        site = check.cleaned_data.get("location") or getattr(check.cleaned_data.get("device"), "location", None)
+        saved = None
+        if data.get("saved") and not data.get("as_new"):
+            saved = models.SavedTopologyMap.objects.restrict(request.user, "change").filter(pk=data["saved"]).first()
+            if saved is None:
+                messages.error(request, "You do not have permission to change that saved map.")
+                return redirect(reverse("plugins:nautobot_network_state:topology_map") + f"?saved={data['saved']}")
+        elif not request.user.has_perm("nautobot_network_state.add_savedtopologymap"):
+            messages.error(request, "You do not have permission to save maps.")
+            return redirect(reverse("plugins:nautobot_network_state:topology_map") + "?" + urlencode(params))
+        if saved is None:
+            saved = models.SavedTopologyMap(created_by=request.user.get_username())
+        saved.name, saved.description = data["name"], data.get("description") or ""
+        saved.params, saved.style, saved.positions = params, style, clean_positions
+        saved.location = site if data.get("attach") else None
+        saved.updated_by = request.user.get_username()
+        saved.validated_save()
+        attached = f" and attached it to {site}" if saved.location else ""
+        messages.success(request, f"Saved map '{saved.name}'{attached}.")
+        return redirect(saved.get_absolute_url())
+
+
+class SavedTopologyMapListView(PermissionRequiredMixin, View):
+    """Every saved map the user can see, with the site it is attached to."""
+
+    permission_required = ["nautobot_network_state.view_savedtopologymap"]
+
+    def get(self, request):
+        maps = models.SavedTopologyMap.objects.restrict(request.user, "view").select_related("location")
+        if request.GET.get("location"):
+            maps = maps.filter(location_id=request.GET["location"])
+        return render(request, "nautobot_network_state/saved_maps.html",
+                      {"title": "Saved Topology Maps", "maps": maps, "styles": dict(STYLES)})
+
+
+class SavedTopologyMapDeleteView(PermissionRequiredMixin, View):
+    permission_required = ["nautobot_network_state.view_savedtopologymap"]
+
+    def post(self, request, pk):
+        saved = models.SavedTopologyMap.objects.restrict(request.user, "delete").filter(pk=pk).first()
+        if saved is None:
+            messages.error(request, "You do not have permission to delete that map.")
+        else:
+            saved.delete()
+            messages.success(request, f"Deleted map '{saved.name}'.")
+        return redirect("plugins:nautobot_network_state:saved_maps")
 
 
 def _link_rows(graph):
